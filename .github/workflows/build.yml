@@ -43,6 +43,8 @@ jobs:
       env: ${{ steps.check.outputs.env }}
       envs: ${{ steps.check.outputs.envs }}
       board: ${{ steps.check.outputs.board }}
+      folder: ${{ steps.check.outputs.folder }}
+      readme: ${{ steps.check.outputs.readme }}
       base: ${{ steps.check.outputs.base }}
       migrated: ${{ steps.check.outputs.migrated }}
       changes: ${{ steps.check.outputs.changes }}
@@ -138,12 +140,14 @@ jobs:
             git -C _marlin sparse-checkout set Marlin/src/pins
             git clone -q --depth 1 --filter=blob:none --sparse -b "$CONFIGS_REF" "https://github.com/$CONFIGS_REPO" _cfg \
               || reject "Sorry, there are no example configurations for Marlin \`$VERSION\`."
-            git -C _cfg sparse-checkout set --no-cone "/config/examples/$CONFIG/*"
+            # The example's files, plus any README in its folder or a parent folder
+            mapfile -t READMES < <(python3 tools/package.py readme-paths "$CONFIG" | sed 's|^|/|')
+            git -C _cfg sparse-checkout set --no-cone "/config/examples/$CONFIG/*" "${READMES[@]}"
 
             ENVS=$(python3 tools/marlin_index.py envs _marlin _cfg "$CONFIG" 2>&1) \
               || reject "Sorry, \`$CONFIG\` isn't a configuration I can build for Marlin \`$VERSION\`: $ENVS"
             [[ -n $ENVS ]] || reject "Sorry, the board used by \`$CONFIG\` has no build environment in Marlin \`$VERSION\`."
-            BOARD=''
+            BOARD=$(sed -nE 's/^[[:space:]]*#define[[:space:]]+MOTHERBOARD[[:space:]]+BOARD_([A-Za-z0-9_]+).*/\1/p' "_cfg/config/examples/$CONFIG/Configuration.h" | head -n1)
             WHAT="\`$CONFIG\`"
             MARLIN_SHA=$(git -C _marlin rev-parse HEAD)
             CONFIGS_SHA=$(git -C _cfg rev-parse HEAD)
@@ -154,7 +158,18 @@ jobs:
           grep -qx -- "$ENV" <<<"$ENVS" \
             || reject "Sorry, \`$ENV\` isn't a valid environment for $WHAT. Valid choices: $(echo $ENVS | sed 's/[^ ]\+/`&`/g')"
 
-          KEY=$(printf '%s\n' "$MARLIN_SHA" "$TREE" "$ENV" | sha256sum | cut -c1-16)
+          # The SD card folder the firmware has to be in (usually none), and the example's README
+          FOLDER=$(python3 tools/package.py folder "$BOARD" "$ENV")
+          README=false
+          if [[ $MODE == example ]]; then
+            README_PATH=$(python3 tools/package.py readme _cfg "$CONFIG" "$CONFIGS_REPO" "$CONFIGS_SHA" _readme) \
+              || echo "::warning::The README couldn't be read"
+            if [[ -n $README_PATH ]]; then README=true; fi
+          fi
+
+          # The key covers everything in the zip, so a zip packaged another way isn't reused
+          README_SUM=$(if [[ $README == true ]]; then sha256sum < _readme/README.md; fi)
+          KEY=$(printf '%s\n' "$MARLIN_SHA" "$TREE" "$ENV" "$FOLDER" "$README_SUM" | sha256sum | cut -c1-16)
 
           CACHED=false
           gh release view builds --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "build-$KEY.zip" && CACHED=true
@@ -177,6 +192,8 @@ jobs:
             echo "env=$ENV"
             echo "envs=$(echo $ENVS)"
             echo "board=$BOARD"
+            echo "folder=$FOLDER"
+            echo "readme=$README"
             echo "base=$BASE"
             echo "migrated=$MIGRATED"
             echo "changes=$CHANGES"
@@ -206,6 +223,13 @@ jobs:
             gh issue comment "$ISSUE" --body "$MSG This usually takes a few minutes. [Watch the build]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
           fi
 
+      - uses: actions/upload-artifact@v7
+        if: steps.check.outputs.readme == 'true'
+        with:
+          name: readme
+          path: _readme
+          retention-days: 1
+
       - name: Package prebuilt firmware
         if: steps.check.outputs.prebuilt == 'true'
         env:
@@ -216,9 +240,26 @@ jobs:
           MARLIN_SHA: ${{ steps.check.outputs.marlin_sha }}
           CONFIGS_SHA: ${{ steps.check.outputs.configs_sha }}
           PREBUILT_URL: ${{ steps.check.outputs.prebuilt_url }}
+          FOLDER: ${{ steps.check.outputs.folder }}
+          BOARD: ${{ steps.check.outputs.board }}
         run: |
-          mkdir -p out/config
-          cp _prebuilt/* out/
+          mkdir -p out/config "out/$FOLDER"
+          cp _prebuilt/* "out/$FOLDER/"
+          if [[ -f _readme/README.md ]]; then cp _readme/README.md out/; fi
+          if [[ -n $FOLDER ]]; then
+            COPY="Copy the $FOLDER folder, with the firmware file inside, to the top
+          level of the printer's SD card. Your board only looks for firmware there.
+          Don't rename the file."
+            if [[ $BOARD == CREALITY_F401RE ]]; then
+              COPY+="
+          The Ender-5 S1 bootloader also needs a flag set before it installs the
+          file: with the card in, send M936 V2 to the printer over USB serial (or run
+          a G-code file containing it)."
+            fi
+          else
+            COPY="Copy the firmware file to the printer's SD card without renaming it
+          (some boards only accept a specific file name)."
+          fi
           for f in Configuration.h Configuration_adv.h _Bootscreen.h _Statusscreen.h; do
             if [[ -f "_cfg/config/examples/$CONFIG/$f" ]]; then cp "_cfg/config/examples/$CONFIG/$f" out/config/; fi
           done
@@ -232,9 +273,10 @@ jobs:
                          $PREBUILT_URL
           Packaged:      $(date -u +'%Y-%m-%d %H:%M UTC')
 
-          Copy the firmware file to the printer's SD card without renaming it
-          (some boards only accept a specific file name). The config/ folder
-          holds the example configuration files this firmware was built from.
+          $COPY
+
+          The config/ folder holds the example configuration files this firmware
+          was built from.
 
           Marlin $VERSION is a release and no longer gets fixes. Before reporting
           a bug, please check whether it still happens with bugfix-2.1.x.
@@ -278,6 +320,8 @@ jobs:
       BASE: ${{ needs.prepare.outputs.base }}
       MIGRATED: ${{ needs.prepare.outputs.migrated }}
       KEY: ${{ needs.prepare.outputs.key }}
+      FOLDER: ${{ needs.prepare.outputs.folder }}
+      BOARD: ${{ needs.prepare.outputs.board }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -300,6 +344,12 @@ jobs:
         with:
           name: userconfig
           path: userconfig
+
+      - uses: actions/download-artifact@v8
+        if: needs.prepare.outputs.readme == 'true'
+        with:
+          name: readme
+          path: readme
 
       - uses: actions/setup-python@v7
         with:
@@ -357,7 +407,23 @@ jobs:
           shopt -s nullglob
           files=(marlin/.pio/build/"$PIO_ENV"/*.{bin,hex,srec,uf2,cbd})
           (( ${#files[@]} )) || { echo "No firmware files found"; ls -la "marlin/.pio/build/$PIO_ENV"; exit 1; }
-          cp "${files[@]}" out/
+          mkdir -p "out/$FOLDER"
+          cp "${files[@]}" "out/$FOLDER/"
+          if [[ -f readme/README.md ]]; then cp readme/README.md out/; fi
+          if [[ -n $FOLDER ]]; then
+            COPY="Copy the $FOLDER folder, with the firmware file inside, to the top
+          level of the printer's SD card. Your board only looks for firmware there.
+          Don't rename the file."
+            if [[ $BOARD == CREALITY_F401RE ]]; then
+              COPY+="
+          The Ender-5 S1 bootloader also needs a flag set before it installs the
+          file: with the card in, send M936 V2 to the printer over USB serial (or run
+          a G-code file containing it)."
+            fi
+          else
+            COPY="Copy the firmware file to the printer's SD card without renaming it
+          (some boards only accept a specific file name)."
+          fi
           if [[ $RELEASE == true ]]; then
             NOTE="Marlin $VERSION is a release and no longer gets fixes. Before reporting
           a bug, please check whether it still happens with bugfix-2.1.x."
@@ -384,9 +450,9 @@ jobs:
           Marlin:        https://github.com/$MARLIN_REPO/commit/${{ needs.prepare.outputs.marlin_sha }}
           Built:         $(date -u +'%Y-%m-%d %H:%M UTC')
 
-          Copy the firmware file to the printer's SD card without renaming it
-          (some boards only accept a specific file name). The config/ folder
-          holds the configuration files this firmware was built from.
+          $COPY
+
+          The config/ folder holds the configuration files this firmware was built from.
 
           $NOTE
           EOF
@@ -424,6 +490,8 @@ jobs:
       PIO_ENV: ${{ needs.prepare.outputs.env }}
       ENVS: ${{ needs.prepare.outputs.envs }}
       BOARD: ${{ needs.prepare.outputs.board }}
+      FOLDER: ${{ needs.prepare.outputs.folder }}
+      README: ${{ needs.prepare.outputs.readme }}
       BASE: ${{ needs.prepare.outputs.base }}
       MIGRATED: ${{ needs.prepare.outputs.migrated }}
       KEY: ${{ needs.prepare.outputs.key }}
@@ -439,6 +507,13 @@ jobs:
         continue-on-error: true
         with:
           merge-multiple: true
+
+      - uses: actions/download-artifact@v8
+        if: needs.prepare.outputs.readme == 'true'
+        continue-on-error: true
+        with:
+          name: readme
+          path: _readme
 
       - name: Upload and reply
         run: |
@@ -483,13 +558,27 @@ jobs:
               if [[ $MODE == upload && $IMPORT == true ]]; then
                 echo "Your \`Configuration.h\` came from the \`import-2.1.x\` branch of the Configurations repo, so I removed its two \`#error\` lines. Next time, download from the branch matching your Marlin version, such as \`bugfix-2.1.x\`."
               fi
-              echo "Copy the firmware file to the SD card **without renaming it**."
+              if [[ -n $FOLDER ]]; then
+                echo
+                echo "**Your board only looks for firmware in a folder named \`$FOLDER\`.** Copy that folder from the zip, with the firmware file inside, to the top level of the SD card. **Don't rename the file.**"
+                if [[ $BOARD == CREALITY_F401RE ]]; then
+                  echo
+                  echo "The Ender-5 S1 bootloader also needs a flag set before it installs the file: with the card in, send \`M936 V2\` to the printer over USB serial (or run a G-code file containing it)."
+                fi
+              else
+                echo "Copy the firmware file to the SD card **without renaming it**."
+              fi
               [[ -n $OTHERS ]] && echo && echo "If this doesn't boot on your board, try another environment: $OTHERS"
               echo
               if [[ $RELEASE == true ]]; then
                 echo "> Marlin $VERSION is a release and no longer gets fixes. This download expires after about two weeks."
               else
                 echo "> bugfix-2.1.x has the latest fixes, but recent changes can introduce new bugs. This download expires after about two weeks."
+              fi
+              # Last, so nothing left open in the README can swallow the rest of the reply
+              if [[ $README == true && -f _readme/README_REPLY.md ]]; then
+                printf '\n---\n\n'
+                cat _readme/README_REPLY.md
               fi
             } > reply.md
             gh issue comment "$ISSUE" --body-file reply.md

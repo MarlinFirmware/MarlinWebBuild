@@ -29,6 +29,11 @@ Uploaded files may only use `#define`-style preprocessor lines (`define`, `undef
 plus `#pragma once` and `#include <avr/pgmspace.h>`), with no `##`, `asm` or `_Pragma`, because a compiler can be told
 to read files from the build machine into the firmware. Every stock example passes these checks.
 
+Some boards (the Creality Ender-3 S1 with STM32F4, S1 Pro, S1 Plus and Ender-5 S1) only load firmware from an
+`STM32F4_UPDATE` folder on the SD card, so their download has the firmware in that folder. For the Ender-5 S1 the
+instructions also say to send `M936 V2`. If the example configuration has a README, it's included in the download and
+shown at the end of the reply.
+
 Downloads are kept for about two weeks. `bugfix-2.1.x` has the latest fixes and is often more stable than the last release, but it changes daily and recent changes can introduce new bugs.
 Releases don't get fixes once published.
 
@@ -49,6 +54,7 @@ Releases don't get fixes once published.
 | `tools/marlin_index.py` | Maps example configs to envs, using the same `pins.h` lookup as Marlin's `mfenvs` |
 | `tools/parse_request.py` | Parses and validates the issue form text |
 | `tools/user_config.py` | Downloads an attached zip, unpacks the config files and checks them (see above) |
+| `tools/package.py` | Picks the SD card folder for the firmware, and finds the example's README and prepares it for the reply |
 | `tools/prebuilt.py` | Fetches and checks an already-published firmware from MarlinBuilds for a release + example + env |
 | `tools/migrate_user.py` | Finds the stock version a configuration started from and migrates it to the target with Marlin's `config-migrate.py` |
 
