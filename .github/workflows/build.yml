@@ -2,6 +2,9 @@
 # Build firmware for a "build-request" issue, attach it to the "builds" release,
 # reply with the download link and close the issue.
 #
+# A request that isn't built gets the label "rejected", and one whose build
+# fails gets "build-failed", so both can be found among the closed issues.
+#
 # Two kinds of request (see tools/parse_request.py):
 #   example  an example from MarlinFirmware/Configurations
 #   upload   the user's own files, attached to the issue as a zip, migrated to the
@@ -72,6 +75,7 @@ jobs:
         run: |
           python3 tools/parse_request.py 2> err.txt || {
             gh issue comment "$ISSUE" --body "Sorry, I couldn't read this request: $(cat err.txt)"
+            gh issue edit "$ISSUE" --add-label rejected || true
             gh issue close "$ISSUE" --reason "not planned"
             exit 1
           }
@@ -90,6 +94,7 @@ jobs:
         run: |
           reject() {
             gh issue comment "$ISSUE" --body "$1"
+            gh issue edit "$ISSUE" --add-label rejected || true
             gh issue close "$ISSUE" --reason "not planned"
             exit 1
           }
