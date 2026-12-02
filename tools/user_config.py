@@ -61,19 +61,26 @@ def download(url):
     if len(data) > MAX_ZIP: raise Rejected(f'The zip is larger than {MAX_ZIP >> 20} MB. Include only the configuration files.')
     return data
 
+def base_name(info):
+    return info.filename.replace('\\', '/').rsplit('/', 1)[-1]
+
 def unpack(data):
     """{name: text} for the allowed files in the zip. Folders inside the zip are ignored."""
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
         raise Rejected("The attachment isn't a valid zip file.")
-    files, ignored, total = {}, [], 0
-    for info in z.infolist():
-        if info.is_dir(): continue
-        name = info.filename.replace('\\', '/').rsplit('/', 1)[-1]
+    files, ignored, renamed, total = {}, [], [], 0
+    infos = [i for i in z.infolist() if not i.is_dir()]
+    present = {base_name(i) for i in infos}
+    for info in infos:
+        name = base_name(info)
         if info.filename.startswith('__MACOSX/') or name.startswith('._') or name == '.DS_Store': continue
         if (info.external_attr >> 16) & 0o170000 == 0o120000:
             raise Rejected(f'`{name}` in the zip is a symbolic link. Zip the files themselves.')
+        # A file saved as "Configuration.h.txt" is used as "Configuration.h", unless the zip has that too
+        if name.lower().endswith('.txt') and name[:-4] in ALLOWED_FILES and name[:-4] not in present:
+            renamed.append(name); name = name[:-4]
         if name not in ALLOWED_FILES:
             ignored.append(info.filename); continue
         if name in files: raise Rejected(f'The zip has more than one `{name}`. Include one set of configuration files.')
@@ -88,7 +95,7 @@ def unpack(data):
         files[name] = text
     if REQUIRED_FILE not in files:
         raise Rejected(f'No `{REQUIRED_FILE}` was found in the zip. Zip your `Configuration.h` and `Configuration_adv.h`.')
-    return files, ignored
+    return files, ignored, renamed
 
 def strip_code(text):
     """Text with comments and string/char literals blanked, line structure kept."""
@@ -161,7 +168,7 @@ def save(files, out):
 def main(argv):
     try:
         if len(argv) == 3 and argv[0] == 'fetch':
-            files, ignored = unpack(download(argv[1]))
+            files, ignored, renamed = unpack(download(argv[1]))
             check_files(files)
             check_screen_files(files)
             imported = strip_import(files)
@@ -169,7 +176,7 @@ def main(argv):
         elif len(argv) == 2 and argv[0] == 'check':
             d = Path(argv[1])
             files = {f: (d / f).read_text(errors='replace') for f in ALLOWED_FILES if (d / f).is_file()}
-            ignored = []
+            ignored, renamed = [], []
             check_files(files)
             check_screen_files(files)
             imported = strip_import(files)
@@ -179,7 +186,7 @@ def main(argv):
         sys.exit(str(e))
     except OSError as e:
         sys.exit(f"The attachment couldn't be downloaded ({e}).")
-    print(json.dumps({'files': sorted(files), 'ignored': ignored[:20], 'import': imported}))
+    print(json.dumps({'files': sorted(files), 'ignored': ignored[:20], 'renamed': renamed, 'import': imported}))
 
 if __name__ == '__main__':
     main(sys.argv[1:])

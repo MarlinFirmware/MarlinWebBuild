@@ -110,13 +110,14 @@ jobs:
           # parse_request.py checked the version and looked up its Marlin tag or branch
           # and its Configurations ref (see tools/versions.py).
           RELEASE=true; [[ $VERSION == bugfix-* ]] && RELEASE=false
-          BASE='' MIGRATED=false CHANGES='' CONFIGS_SHA='' IMPORT=false
+          BASE='' MIGRATED=false CHANGES='' CONFIGS_SHA='' IMPORT=false RENAMED=''
 
           if [[ $MODE == upload ]]; then
             # Download, unpack and check the user's zip
             python3 tools/user_config.py fetch "$UPLOAD" _upload > upload.json 2> err.txt \
               || reject "Sorry, I can't use the attached configuration: $(tail -n1 err.txt)"
             IMPORT=$(jq -r .import upload.json)
+            RENAMED=$(jq -r '.renamed | map("`" + . + "`") | join(", ")' upload.json)
 
             # Full history (bare, ~300 MB) lets config-migrate.py find the stock files the user started from
             git clone -q --bare "https://github.com/$MARLIN_REPO" _repo
@@ -216,6 +217,9 @@ jobs:
             MSG="Building $WHAT for \`$ENV\` from Marlin \`$VERSION\` (\`${MARLIN_SHA:0:10}\`)."
             if [[ $MODE == upload ]]; then
               UNCHANGED=unchanged
+              if [[ -n $RENAMED ]]; then
+                MSG+=" Your zip had $RENAMED, so I dropped the \`.txt\` from the name: configuration files must end in \`.h\`."
+              fi
               if [[ $IMPORT == true ]]; then
                 MSG+=" Your \`Configuration.h\` came from the \`import-2.1.x\` branch of the Configurations repo, so I removed its two \`#error\` lines. Next time, download from the branch matching your Marlin version, such as \`bugfix-2.1.x\`."
                 UNCHANGED='otherwise unchanged'
