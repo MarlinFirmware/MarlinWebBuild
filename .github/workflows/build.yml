@@ -103,7 +103,7 @@ jobs:
           if [[ "$AUTHOR" != "$OWNER" ]]; then
             SINCE=$(date -u -d '-1 day' +%Y-%m-%dT%H:%M:%SZ)
             N=$(gh issue list --state all --label build-request --author "$AUTHOR" --search "created:>=$SINCE" --json number --jq length)
-            (( N > DAILY_LIMIT )) && reject "Sorry, there's a limit of $DAILY_LIMIT build requests per day. Please try again tomorrow."
+            (( N > DAILY_LIMIT )) && reject "Sorry, there's a limit of $DAILY_LIMIT build requests in 24 hours. Please try again later."
           fi
 
           # parse_request.py checked the version and looked up its Marlin tag or branch
