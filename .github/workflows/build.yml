@@ -101,7 +101,8 @@ jobs:
 
           # Rate limit
           if [[ "$AUTHOR" != "$OWNER" ]]; then
-            SINCE=$(date -u -d '-1 day' +%Y-%m-%dT%H:%M:%SZ)
+            # Count the last 24 hours, without the requests refused before a build (label "rejected")
+            SINCE="$(date -u -d '-1 day' +%Y-%m-%dT%H:%M:%SZ) -label:rejected"
             N=$(gh issue list --state all --label build-request --author "$AUTHOR" --search "created:>=$SINCE" --json number --jq length)
             (( N > DAILY_LIMIT )) && reject "Sorry, there's a limit of $DAILY_LIMIT build requests per day. Please try again tomorrow."
           fi
