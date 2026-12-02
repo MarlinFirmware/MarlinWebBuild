@@ -18,6 +18,10 @@ comments and strings, token pasting (##), asm and _Pragma are not allowed either
 Each Configuration.h on the import-2.1.x branch of MarlinFirmware/Configurations
 (the repo's default branch, so a common download) has two #error lines that stop
 the build. They're removed, and the summary has "import": true so the user can be told.
+
+SHOW_CUSTOM_BOOTSCREEN and CUSTOM_STATUS_SCREEN_IMAGE make Marlin include _Bootscreen.h
+and _Statusscreen.h. A configuration that enables one without its file can't compile,
+so it's refused here, before anything is built.
 """
 
 import io, json, re, sys, urllib.request, zipfile
@@ -38,6 +42,9 @@ BANNED = [(re.compile(r'##|%:%:'), 'token pasting (##)'),
           (re.compile(r'\b_Pragma\b'), '_Pragma'),
           (re.compile(r'\?\?[=/\'()!<>-]'), 'a trigraph'),
           (re.compile(r'\bincbin\b', re.I), '.incbin')]
+
+# Options whose bitmap file Marlin includes from beside the configuration files
+SCREEN_FILES = (('SHOW_CUSTOM_BOOTSCREEN', '_Bootscreen.h'), ('CUSTOM_STATUS_SCREEN_IMAGE', '_Statusscreen.h'))
 
 IMPORT_ERROR_RE = re.compile(r"""\s*#\s*error\s+"(?:Don't build with import-|Use the 'bugfix\.\.\.' or 'release\.\.\.' configurations)""")
 
@@ -121,6 +128,23 @@ def check_text(name, text):
 def check_files(files):
     for name, text in files.items(): check_text(name, text)
 
+def enabled(code, option):
+    return re.search(rf'^[ \t]*#[ \t]*define[ \t]+{option}\b', code, re.M) is not None
+
+def check_screen_files(files):
+    """Refuse a configuration that enables a custom screen without its bitmap file."""
+    code = '\n'.join(strip_code(files.get(f, '')) for f in ('Configuration.h', 'Configuration_adv.h'))
+    missing = []
+    for option, name in SCREEN_FILES:
+        if name in files or not enabled(code, option): continue
+        # The FTDI EVE touch UI has its own boot screen and doesn't use _Bootscreen.h
+        if name == '_Bootscreen.h' and enabled(code, 'TOUCH_UI_FTDI_EVE'): continue
+        missing.append(f'`{option}` is enabled, which needs a `{name}`')
+    if missing:
+        raise Rejected(' and '.join(missing) + ', but the zip has none. Add the missing '
+                       + ('files' if len(missing) > 1 else 'file') + ' to the zip, or disable the '
+                       + ('options' if len(missing) > 1 else 'option') + '.')
+
 def strip_import(files):
     """Remove the import-2.1.x #error lines from Configuration.h. True if there were any."""
     lines = files.get(REQUIRED_FILE, '').splitlines(keepends=True)
@@ -139,6 +163,7 @@ def main(argv):
         if len(argv) == 3 and argv[0] == 'fetch':
             files, ignored = unpack(download(argv[1]))
             check_files(files)
+            check_screen_files(files)
             imported = strip_import(files)
             save(files, Path(argv[2]))
         elif len(argv) == 2 and argv[0] == 'check':
@@ -146,6 +171,7 @@ def main(argv):
             files = {f: (d / f).read_text(errors='replace') for f in ALLOWED_FILES if (d / f).is_file()}
             ignored = []
             check_files(files)
+            check_screen_files(files)
             imported = strip_import(files)
         else:
             sys.exit(__doc__)
