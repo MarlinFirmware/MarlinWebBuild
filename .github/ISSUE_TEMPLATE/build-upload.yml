@@ -7,7 +7,8 @@ body:
     attributes:
       value: |
         Zip your **`Configuration.h`** and **`Configuration_adv.h`** (plus `_Bootscreen.h` / `_Statusscreen.h` if you use them)
-        and drag the zip into the box below. A bot will reply here in a few minutes.
+        and drag the zip into the box below. Separate zips work too, up to 4, as long as no file is in more than one.
+        A bot will reply here in a few minutes.
 
         - Files from an older Marlin are **migrated** to the version you choose: your settings are carried over to that
           version's files. The reply includes the migrated files and a report of every change, so you can keep using them.

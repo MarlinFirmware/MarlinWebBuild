@@ -2,11 +2,14 @@
 """
 Fetch, unpack and check the configuration a user attached to a build request.
 
-  user_config.py fetch <url> <out_dir>    download the zip from an issue attachment, unpack, check
-  user_config.py check <dir>              check files already on disk
+  user_config.py fetch <url>... <out_dir>    download the zips from issue attachments, unpack, check
+  user_config.py check <dir>                 check files already on disk
 
 Writes the accepted files to <out_dir> and prints a JSON summary. Exits non-zero
 with a message suitable for posting back to the user if anything is wrong.
+
+The files may come in up to MAX_ZIPS zips (some users zip each file on its own),
+as long as no file is in more than one of them.
 
 An uploaded configuration is compiled on our runner, and a compiler can be made to
 read files from the build machine (#include, #embed, asm(".incbin ...")) and put
@@ -29,9 +32,10 @@ from pathlib import Path
 
 ALLOWED_FILES = ('Configuration.h', 'Configuration_adv.h', '_Bootscreen.h', '_Statusscreen.h')
 REQUIRED_FILE = 'Configuration.h'
-MAX_ZIP = 4 << 20          # Downloaded zip
+MAX_ZIPS = 4               # Zips in one request
+MAX_ZIP = 4 << 20          # Each downloaded zip
 MAX_FILE = 2 << 20         # Each unpacked file (bitmaps can be large)
-MAX_TOTAL = 6 << 20        # All unpacked files
+MAX_TOTAL = 6 << 20        # All unpacked files, from all zips
 
 URL_RE = re.compile(r'https://github\.com/user-attachments/files/\d+/[\w.()+-]+\.zip')
 
@@ -64,13 +68,14 @@ def download(url):
 def base_name(info):
     return info.filename.replace('\\', '/').rsplit('/', 1)[-1]
 
-def unpack(data):
-    """{name: text} for the allowed files in the zip. Folders inside the zip are ignored."""
+def unpack(data, total=0):
+    """{name: text} for the allowed files in the zip. Folders inside the zip are ignored.
+    total is the size already unpacked from other zips."""
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
         raise Rejected("The attachment isn't a valid zip file.")
-    files, ignored, renamed, total = {}, [], [], 0
+    files, ignored, renamed = {}, [], []
     infos = [i for i in z.infolist() if not i.is_dir()]
     present = {base_name(i) for i in infos}
     for info in infos:
@@ -86,15 +91,26 @@ def unpack(data):
         if name in files: raise Rejected(f'The zip has more than one `{name}`. Include one set of configuration files.')
         if info.file_size > MAX_FILE: raise Rejected(f'`{name}` is larger than {MAX_FILE >> 20} MB.')
         total += info.file_size
-        if total > MAX_TOTAL: raise Rejected('The files in the zip are too large.')
+        if total > MAX_TOTAL: raise Rejected('The attached files are too large together.')
         with z.open(info) as fh: raw = fh.read(MAX_FILE + 1)
         if len(raw) > MAX_FILE: raise Rejected(f'`{name}` is larger than {MAX_FILE >> 20} MB.')
         if raw.startswith(b'\xef\xbb\xbf'): raw = raw[3:]
         try: text = raw.decode('utf-8')
         except UnicodeDecodeError: text = raw.decode('latin-1')
         files[name] = text
+    return files, ignored, renamed, total
+
+def unpack_all(zips):
+    """The files of all the zips together. A file may be in only one of them."""
+    files, ignored, renamed, total = {}, [], [], 0
+    for data in zips:
+        f, i, r, total = unpack(data, total)
+        for name in f:
+            if name in files: raise Rejected(f'`{name}` is in more than one of the zips. Attach each file only once.')
+        files.update(f); ignored += i; renamed += r
     if REQUIRED_FILE not in files:
-        raise Rejected(f'No `{REQUIRED_FILE}` was found in the zip. Zip your `Configuration.h` and `Configuration_adv.h`.')
+        where = 'the zip' if len(zips) == 1 else 'any of the zips'
+        raise Rejected(f'No `{REQUIRED_FILE}` was found in {where}. Zip your `Configuration.h` and `Configuration_adv.h`.')
     return files, ignored, renamed
 
 def strip_code(text):
@@ -148,7 +164,7 @@ def check_screen_files(files):
         if name == '_Bootscreen.h' and enabled(code, 'TOUCH_UI_FTDI_EVE'): continue
         missing.append(f'`{option}` is enabled, which needs a `{name}`')
     if missing:
-        raise Rejected(' and '.join(missing) + ', but the zip has none. Add the missing '
+        raise Rejected(' and '.join(missing) + ', but none was attached. Add the missing '
                        + ('files' if len(missing) > 1 else 'file') + ' to the zip, or disable the '
                        + ('options' if len(missing) > 1 else 'option') + '.')
 
@@ -167,12 +183,12 @@ def save(files, out):
 
 def main(argv):
     try:
-        if len(argv) == 3 and argv[0] == 'fetch':
-            files, ignored, renamed = unpack(download(argv[1]))
+        if 3 <= len(argv) <= MAX_ZIPS + 2 and argv[0] == 'fetch':
+            files, ignored, renamed = unpack_all([download(url) for url in argv[1:-1]])
             check_files(files)
             check_screen_files(files)
             imported = strip_import(files)
-            save(files, Path(argv[2]))
+            save(files, Path(argv[-1]))
         elif len(argv) == 2 and argv[0] == 'check':
             d = Path(argv[1])
             files = {f: (d / f).read_text(errors='replace') for f in ALLOWED_FILES if (d / f).is_file()}

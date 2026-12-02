@@ -6,7 +6,7 @@ Writes version=..., marlin_ref=..., configs_ref=..., mode=..., config=..., uploa
 to $GITHUB_OUTPUT (or stdout), or exits non-zero with a message suitable for posting back to the user.
 
 mode=example builds an example from MarlinFirmware/Configurations (config=<path>).
-mode=upload builds the user's own files, attached as a zip (upload=<attachment URL>).
+mode=upload builds the user's own files, attached as one or more zips (upload=<attachment URLs, space separated>).
 """
 
 import os, re, sys
@@ -54,9 +54,9 @@ def main():
         if not urls:
             sys.exit("No zip file was attached. Zip your `Configuration.h` and `Configuration_adv.h`, "
                      "then open a new request and drag the zip into the *Configuration files* box.")
-        if len(urls) > 1:
-            sys.exit("More than one zip was attached. Put all the configuration files in one zip.")
-        upload, config = urls[0], ''
+        if len(urls) > user_config.MAX_ZIPS:
+            sys.exit(f"{len(urls)} zips were attached. Put the configuration files in one zip, or at most {user_config.MAX_ZIPS}.")
+        upload, config = ' '.join(urls), ''
     elif not config:
         sys.exit("No configuration was given.")
     if mode == 'example' and (len(config) > 200 or not PATH_RE.match(config) or any(p in ('.', '..') for p in config.split('/'))):

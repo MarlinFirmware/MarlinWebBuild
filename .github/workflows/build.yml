@@ -7,7 +7,7 @@
 #
 # Two kinds of request (see tools/parse_request.py):
 #   example  an example from MarlinFirmware/Configurations
-#   upload   the user's own files, attached to the issue as a zip, migrated to the
+#   upload   the user's own files, attached to the issue as one or more zips, migrated to the
 #            chosen version if they're from an older Marlin (tools/migrate_user.py)
 #
 # Issue text and attachments are untrusted: they only reach scripts through env vars
@@ -113,8 +113,9 @@ jobs:
           BASE='' MIGRATED=false CHANGES='' CONFIGS_SHA='' IMPORT=false RENAMED=''
 
           if [[ $MODE == upload ]]; then
-            # Download, unpack and check the user's zip
-            python3 tools/user_config.py fetch "$UPLOAD" _upload > upload.json 2> err.txt \
+            # Download, unpack and check the user's zip(s). The URLs were validated by parse_request.py.
+            read -ra UPLOADS <<<"$UPLOAD"
+            python3 tools/user_config.py fetch "${UPLOADS[@]}" _upload > upload.json 2> err.txt \
               || reject "Sorry, I can't use the attached configuration: $(tail -n1 err.txt)"
             IMPORT=$(jq -r .import upload.json)
             RENAMED=$(jq -r '.renamed | map("`" + . + "`") | join(", ")' upload.json)
@@ -218,7 +219,7 @@ jobs:
             if [[ $MODE == upload ]]; then
               UNCHANGED=unchanged
               if [[ -n $RENAMED ]]; then
-                MSG+=" Your zip had $RENAMED, so I dropped the \`.txt\` from the name: configuration files must end in \`.h\`."
+                MSG+=" Your upload had $RENAMED, so I dropped the \`.txt\` from the name: configuration files must end in \`.h\`."
               fi
               if [[ $IMPORT == true ]]; then
                 MSG+=" Your \`Configuration.h\` came from the \`import-2.1.x\` branch of the Configurations repo, so I removed its two \`#error\` lines. Next time, download from the branch matching your Marlin version, such as \`bugfix-2.1.x\`."

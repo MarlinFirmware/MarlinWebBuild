@@ -20,8 +20,8 @@ each request is a GitHub issue and the download link is posted as a reply to it.
 ### Your own configuration
 
 Check **Supply your own configs** on the picker to build from your own `Configuration.h` and `Configuration_adv.h`.
-You zip them and drag the zip into the request on GitHub. Files from an older Marlin are migrated to the version you
-chose with Marlin's [`config-migrate.py`](https://github.com/MarlinFirmware/Marlin/blob/bugfix-2.1.x/buildroot/share/scripts/config-migrate.py),
+You zip them and drag the zip into the request on GitHub (or up to 4 zips, with no file in more than one). Files
+from an older Marlin are migrated to the version you chose with Marlin's [`config-migrate.py`](https://github.com/MarlinFirmware/Marlin/blob/bugfix-2.1.x/buildroot/share/scripts/config-migrate.py),
 and the download includes the migrated files, your originals and a report of every change. Files from a newer Marlin
 than the one chosen are refused. **Attached files are public.**
 
@@ -53,7 +53,7 @@ Releases don't get fixes once published.
 | `tools/matrix.py` | Picks the builds for `version-check.yml` |
 | `tools/marlin_index.py` | Maps example configs to envs, using the same `pins.h` lookup as Marlin's `mfenvs` |
 | `tools/parse_request.py` | Parses and validates the issue form text |
-| `tools/user_config.py` | Downloads an attached zip, unpacks the config files and checks them (see above) |
+| `tools/user_config.py` | Downloads the attached zips, unpacks the config files and checks them (see above) |
 | `tools/package.py` | Picks the SD card folder for the firmware, and finds the example's README and prepares it for the reply |
 | `tools/prebuilt.py` | Fetches and checks an already-published firmware from MarlinBuilds for a release + example + env |
 | `tools/migrate_user.py` | Finds the stock version a configuration started from and migrates it to the target with Marlin's `config-migrate.py` |
