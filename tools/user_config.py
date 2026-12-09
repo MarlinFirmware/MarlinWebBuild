@@ -27,7 +27,7 @@ and _Statusscreen.h. A configuration that enables one without its file can't com
 so it's refused here, before anything is built.
 """
 
-import io, json, re, sys, urllib.request, zipfile
+import io, json, re, sys, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 
 ALLOWED_FILES = ('Configuration.h', 'Configuration_adv.h', '_Bootscreen.h', '_Statusscreen.h')
@@ -37,7 +37,10 @@ MAX_ZIP = 4 << 20          # Each downloaded zip
 MAX_FILE = 2 << 20         # Each unpacked file (bitmaps can be large)
 MAX_TOTAL = 6 << 20        # All unpacked files, from all zips
 
-URL_RE = re.compile(r'https://github\.com/user-attachments/files/\d+/[\w.()+-]+\.zip')
+# The file name can be any characters GitHub leaves in it or escapes (%2B for +, %E4%B8%AD for a
+# non-English letter), except those that end a link or start another part of a URL.
+URL_RE = re.compile(r'https://github\.com/user-attachments/files/\d+/'
+                    r'(?:%(?!2[Ff]|5[Cc])[0-9A-Fa-f]{2}|[^\s/\\?#%<>"\'`\[\]])+\.zip')
 
 DIRECTIVES = {'define', 'undef', 'if', 'ifdef', 'ifndef', 'elif', 'else', 'endif', 'error', 'warning'}
 EXACT_LINES = {'#pragma once', '#include <avr/pgmspace.h>'}
@@ -59,6 +62,7 @@ def find_urls(text):
 
 def download(url):
     if not URL_RE.fullmatch(url): raise Rejected('The attachment link must be a GitHub file attachment ending in `.zip`.')
+    url = ''.join(c if c.isascii() else urllib.parse.quote(c) for c in url)
     req = urllib.request.Request(url, headers={'User-Agent': 'MarlinWebBuild'})
     with urllib.request.urlopen(req, timeout=60) as r:
         data = r.read(MAX_ZIP + 1)
