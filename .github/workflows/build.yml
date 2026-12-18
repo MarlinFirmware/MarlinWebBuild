@@ -94,6 +94,8 @@ jobs:
         run: |
           source tools/retry.sh
           python3 tools/parse_request.py 2> err.txt || {
+            # Status 2: the request couldn't be checked, so the last step replies
+            if (( $? == 2 )); then cat err.txt; exit 1; fi
             retry gh issue comment "$ISSUE" --body "Sorry, I couldn't read this request: $(cat err.txt)"
             retry gh issue edit "$ISSUE" --add-label rejected || true
             retry gh issue close "$ISSUE" --reason "not planned"
