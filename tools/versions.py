@@ -18,6 +18,7 @@ Example configurations come from the first Configurations ref that exists:
 """
 
 import json, re, subprocess, sys
+import net
 
 MARLIN_URL = 'https://github.com/MarlinFirmware/Marlin'
 CONFIGS_URL = 'https://github.com/MarlinFirmware/Configurations'
@@ -38,8 +39,8 @@ def looks_valid(version):
 
 def ls_remote(url):
     """{'tags': {name: sha}, 'heads': {name: sha}}. Annotated tags resolve to their commit."""
-    out = subprocess.run(['git', 'ls-remote', '--tags', '--heads', url],
-                         check=True, capture_output=True, text=True).stdout
+    out = net.retry(subprocess.run, ['git', 'ls-remote', '--tags', '--heads', url],
+                    check=True, capture_output=True, text=True).stdout
     refs = {'tags': {}, 'heads': {}}
     for line in out.splitlines():
         sha, ref = line.split('\t')
