@@ -4,6 +4,8 @@
 #
 # A request that isn't built gets the label "rejected", and one whose build
 # fails gets "build-failed", so both can be found among the closed issues.
+# A request lost to a network or GitHub outage gets "service-error" and a reply
+# to try again later. It doesn't count towards the user's daily limit.
 #
 # Two kinds of request (see tools/parse_request.py):
 #   example  an example from MarlinFirmware/Configurations
@@ -15,6 +17,9 @@
 # check) before use. Uploaded files may only use plain #define-style preprocessor
 # lines, because a compiler can be told to read files from the build machine. The
 # build job also runs without a token and without credentials on disk.
+#
+# Anything that uses the network is tried again after a pause when it fails (tools/retry.sh,
+# tools/net.py), so a short network outage doesn't lose the request.
 #
 name: Build request
 
@@ -29,6 +34,9 @@ env:
   MARLIN_REPO: MarlinFirmware/Marlin
   CONFIGS_REPO: MarlinFirmware/Configurations
   DAILY_LIMIT: 5          # Build requests per user per 24h (repo owner exempt)
+  SERVICE_ERROR: >-
+    Sorry, GitHub seems to be having issues, so this request couldn't be built.
+    Please try again later. This request doesn't count towards your daily limit.
 
 jobs:
   prepare:
@@ -65,6 +73,17 @@ jobs:
       AUTHOR: ${{ github.event.issue.user.login }}
     steps:
       - uses: actions/checkout@v7
+        id: checkout
+        continue-on-error: true
+        with:
+          persist-credentials: false
+
+      # checkout gives up after three tries: wait a minute, then try once more
+      - if: steps.checkout.outcome == 'failure'
+        run: sleep 60
+
+      - uses: actions/checkout@v7
+        if: steps.checkout.outcome == 'failure'
         with:
           persist-credentials: false
 
@@ -73,10 +92,12 @@ jobs:
         env:
           ISSUE_BODY: ${{ github.event.issue.body }}
         run: |
+          source tools/retry.sh
           python3 tools/parse_request.py 2> err.txt || {
-            gh issue comment "$ISSUE" --body "Sorry, I couldn't read this request: $(cat err.txt)"
-            gh issue edit "$ISSUE" --add-label rejected || true
-            gh issue close "$ISSUE" --reason "not planned"
+            retry gh issue comment "$ISSUE" --body "Sorry, I couldn't read this request: $(cat err.txt)"
+            retry gh issue edit "$ISSUE" --add-label rejected || true
+            retry gh issue close "$ISSUE" --reason "not planned"
+            touch "$RUNNER_TEMP/answered"
             exit 1
           }
 
@@ -92,18 +113,21 @@ jobs:
           REQ_ENV: ${{ steps.parse.outputs.env }}
           OWNER: ${{ github.repository_owner }}
         run: |
+          source tools/retry.sh
           reject() {
-            gh issue comment "$ISSUE" --body "$1"
-            gh issue edit "$ISSUE" --add-label rejected || true
-            gh issue close "$ISSUE" --reason "not planned"
+            retry gh issue comment "$ISSUE" --body "$1"
+            retry gh issue edit "$ISSUE" --add-label rejected || true
+            retry gh issue close "$ISSUE" --reason "not planned"
+            touch "$RUNNER_TEMP/answered"
             exit 1
           }
 
           # Rate limit
           if [[ "$AUTHOR" != "$OWNER" ]]; then
             # Count the last 24 hours, without the requests refused before a build (label "rejected")
-            SINCE="$(date -u -d '-1 day' +%Y-%m-%dT%H:%M:%SZ) -label:rejected"
-            N=$(gh issue list --state all --label build-request --author "$AUTHOR" --search "created:>=$SINCE" --json number --jq length)
+            # and those lost to an outage (label "service-error")
+            SINCE="$(date -u -d '-1 day' +%Y-%m-%dT%H:%M:%SZ) -label:rejected -label:service-error"
+            N=$(retry gh issue list --state all --label build-request --author "$AUTHOR" --search "created:>=$SINCE" --json number --jq length)
             (( N > DAILY_LIMIT )) && reject "Sorry, there's a limit of $DAILY_LIMIT build requests in 24 hours. Please try again later."
           fi
 
@@ -121,7 +145,7 @@ jobs:
             RENAMED=$(jq -r '.renamed | map("`" + . + "`") | join(", ")' upload.json)
 
             # Full history (bare, ~300 MB) lets config-migrate.py find the stock files the user started from
-            git clone -q --bare "https://github.com/$MARLIN_REPO" _repo
+            retry clone --bare "https://github.com/$MARLIN_REPO" _repo
             MARLIN_SHA=$(git -C _repo rev-parse "$MARLIN_REF^{commit}") || reject "Sorry, Marlin \`$VERSION\` wasn't found."
             python3 tools/migrate_user.py _repo "$MARLIN_SHA" _upload _final "$VERSION" > migrate.json 2> err.txt \
               || reject "Sorry, I can't use the attached configuration: $(tail -n1 err.txt)"
@@ -143,14 +167,14 @@ jobs:
             TREE=$(cd _final && sha256sum -- * | sha256sum | cut -c1-40)
           else
             # Fetch just enough of both repos to validate the request
-            git clone -q --depth 1 --filter=blob:none --sparse -b "$MARLIN_REF" "https://github.com/$MARLIN_REPO" _marlin \
+            retry clone --depth 1 --filter=blob:none --sparse -b "$MARLIN_REF" "https://github.com/$MARLIN_REPO" _marlin \
               || reject "Sorry, Marlin \`$VERSION\` wasn't found."
-            git -C _marlin sparse-checkout set Marlin/src/pins
-            git clone -q --depth 1 --filter=blob:none --sparse -b "$CONFIGS_REF" "https://github.com/$CONFIGS_REPO" _cfg \
+            retry git -C _marlin sparse-checkout set Marlin/src/pins
+            retry clone --depth 1 --filter=blob:none --sparse -b "$CONFIGS_REF" "https://github.com/$CONFIGS_REPO" _cfg \
               || reject "Sorry, there are no example configurations for Marlin \`$VERSION\`."
             # The example's files, plus any README in its folder or a parent folder
             mapfile -t READMES < <(python3 tools/package.py readme-paths "$CONFIG" | sed 's|^|/|')
-            git -C _cfg sparse-checkout set --no-cone "/config/examples/$CONFIG/*" "${READMES[@]}"
+            retry git -C _cfg sparse-checkout set --no-cone "/config/examples/$CONFIG/*" "${READMES[@]}"
 
             ENVS=$(python3 tools/marlin_index.py envs _marlin _cfg "$CONFIG" 2>&1) \
               || reject "Sorry, \`$CONFIG\` isn't a configuration I can build for Marlin \`$VERSION\`: $ENVS"
@@ -180,7 +204,7 @@ jobs:
           KEY=$(printf '%s\n' "$MARLIN_SHA" "$TREE" "$ENV" "$FOLDER" "$README_SUM" | sha256sum | cut -c1-16)
 
           CACHED=false
-          gh release view builds --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "build-$KEY.zip" && CACHED=true
+          retry gh release view builds --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "build-$KEY.zip" && CACHED=true
 
           # A stock example at a release may already be built in MarlinFirmware/MarlinBuilds:
           # use that firmware instead of building it again (tools/prebuilt.py checks its SHA-256).
@@ -231,7 +255,7 @@ jobs:
                 MSG+=" Your files match the stock files of \`$VERSION\`, so they're used $UNCHANGED."
               fi
             fi
-            gh issue comment "$ISSUE" --body "$MSG This usually takes a few minutes. [Watch the build]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+            retry gh issue comment "$ISSUE" --body "$MSG This usually takes a few minutes. [Watch the build]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
           fi
 
       - uses: actions/upload-artifact@v7
@@ -315,6 +339,18 @@ jobs:
           path: userconfig
           retention-days: 1
 
+      # A step failed without answering the request, even after its retries
+      - name: Reply when the request was lost
+        if: failure()
+        run: |
+          retry() { local d; for d in 5 15 30; do "$@" && return; sleep "$d"; done; "$@"; }
+          if [[ ! -f "$RUNNER_TEMP/answered" ]]; then
+            retry gh issue comment "$ISSUE" --body "$SERVICE_ERROR [Run log]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)" || true
+            gh label create service-error --color FBCA04 --description "Not built: network or GitHub outage" 2>/dev/null || true
+            retry gh issue edit "$ISSUE" --add-label service-error || true
+            retry gh issue close "$ISSUE" --reason "not planned"
+          fi
+
   build:
     needs: prepare
     if: needs.prepare.outputs.ok == 'true' && needs.prepare.outputs.cached != 'true' && needs.prepare.outputs.prebuilt != 'true'
@@ -335,6 +371,8 @@ jobs:
       BOARD: ${{ needs.prepare.outputs.board }}
     steps:
       - uses: actions/checkout@v7
+        id: marlin
+        continue-on-error: true
         with:
           repository: ${{ env.MARLIN_REPO }}
           ref: ${{ needs.prepare.outputs.marlin_sha }}
@@ -342,7 +380,30 @@ jobs:
           persist-credentials: false
 
       - uses: actions/checkout@v7
+        id: cfg
         if: needs.prepare.outputs.mode == 'example'
+        continue-on-error: true
+        with:
+          repository: ${{ env.CONFIGS_REPO }}
+          ref: ${{ needs.prepare.outputs.configs_sha }}
+          path: cfg
+          sparse-checkout: config/examples/${{ needs.prepare.outputs.config }}
+          persist-credentials: false
+
+      # checkout gives up after three tries: wait a minute, then try once more
+      - if: steps.marlin.outcome == 'failure' || steps.cfg.outcome == 'failure'
+        run: sleep 60
+
+      - uses: actions/checkout@v7
+        if: steps.marlin.outcome == 'failure'
+        with:
+          repository: ${{ env.MARLIN_REPO }}
+          ref: ${{ needs.prepare.outputs.marlin_sha }}
+          path: marlin
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        if: steps.cfg.outcome == 'failure'
         with:
           repository: ${{ env.CONFIGS_REPO }}
           ref: ${{ needs.prepare.outputs.configs_sha }}
@@ -409,9 +470,24 @@ jobs:
 
       - name: Build
         working-directory: marlin
+        env:
+          # What PlatformIO, git and pip print when a download fails
+          NETWORK_ERRORS: >-
+            HTTPClientError|You are not connected to the Internet|Could not resolve host|Failed to connect to
+            |unable to access 'https?://|Temporary failure in name resolution|Max retries exceeded
+            |Connection (reset|refused|timed out)|Read timed out|The requested URL returned error: 5[0-9][0-9]
         run: |
           set -o pipefail
-          pio run -e "$PIO_ENV" 2>&1 | tee ../build.log
+          # PlatformIO fetches its platform, tools and libraries during the build. When the
+          # log shows that a download failed, build again. A compile error is not tried again.
+          for delay in 30 60 0; do
+            if pio run -e "$PIO_ENV" 2>&1 | tee ../build.log; then exit 0; fi
+            grep -qE "${NETWORK_ERRORS// |/|}" ../build.log || exit 1   # A compile error
+            # Still failing: the publish job tells the user it wasn't their configuration
+            (( delay )) || { touch ../network-error; exit 1; }
+            echo "::warning::A download failed during the build, building again in ${delay}s"
+            sleep "$delay"
+          done
 
       - name: Package
         run: |
@@ -480,7 +556,9 @@ jobs:
         if: always()
         with:
           name: log
-          path: build.log
+          path: |
+            build.log
+            network-error
           retention-days: 7
 
   publish:
@@ -541,16 +619,27 @@ jobs:
           else
             WHAT="configuration \`$CONFIG\`"
           fi
+          # Run a command that uses the network. If it fails, wait and run it again, up to four tries.
+          # (A copy of tools/retry.sh: this job has no checkout.)
+          retry() {
+            local delay
+            for delay in 5 15 30; do
+              "$@" && return
+              echo "::warning::'$1 ${2:-}' failed, trying again in ${delay}s" >&2
+              sleep "$delay"
+            done
+            "$@"
+          }
           ensure_release() {
-            gh release view builds >/dev/null 2>&1 || \
-              gh release create builds --prerelease --title "Firmware builds" \
+            retry gh release view builds >/dev/null 2>&1 || \
+              retry gh release create builds --prerelease --title "Firmware builds" \
                 --notes "Firmware built on request. Files are removed after a couple of weeks."
           }
 
           if [[ $CACHED == true || $PREBUILT == true || $BUILD_RESULT == success ]]; then
             if [[ $CACHED != true ]]; then
               ensure_release
-              gh release upload builds "$ASSET" --clobber
+              retry gh release upload builds "$ASSET" --clobber
             fi
             {
               echo "### :white_check_mark: Firmware ready"
@@ -592,13 +681,17 @@ jobs:
                 cat _readme/README_REPLY.md
               fi
             } > reply.md
-            gh issue comment "$ISSUE" --body-file reply.md
-            gh issue close "$ISSUE" --reason completed
+            retry gh issue comment "$ISSUE" --body-file reply.md
+            touch "$RUNNER_TEMP/answered"
+            retry gh issue close "$ISSUE" --reason completed
+          elif [[ -f network-error || ! -f build.log ]]; then
+            # The build stopped on a failed download, or never started: not a compile error
+            exit 1
           else
             CFG_ASSET="config-$KEY.zip"
             if [[ $MODE == upload && -f $CFG_ASSET ]]; then
               ensure_release
-              gh release upload builds "$CFG_ASSET" --clobber
+              retry gh release upload builds "$CFG_ASSET" --clobber
             fi
             {
               echo "### :x: Build failed"
@@ -628,8 +721,21 @@ jobs:
               echo
               echo "[Full build log]($RUN_URL)"
             } > reply.md
-            gh issue comment "$ISSUE" --body-file reply.md
+            retry gh issue comment "$ISSUE" --body-file reply.md
+            touch "$RUNNER_TEMP/answered"
             gh label create build-failed --color B60205 --description "Firmware build failed" 2>/dev/null || true
-            gh issue edit "$ISSUE" --add-label build-failed
-            gh issue close "$ISSUE" --reason "not planned"
+            retry gh issue edit "$ISSUE" --add-label build-failed
+            retry gh issue close "$ISSUE" --reason "not planned"
+          fi
+
+      # A step failed without answering the request, even after its retries
+      - name: Reply when the request was lost
+        if: failure()
+        run: |
+          retry() { local d; for d in 5 15 30; do "$@" && return; sleep "$d"; done; "$@"; }
+          if [[ ! -f "$RUNNER_TEMP/answered" ]]; then
+            retry gh issue comment "$ISSUE" --body "$SERVICE_ERROR [Run log]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)" || true
+            gh label create service-error --color FBCA04 --description "Not built: network or GitHub outage" 2>/dev/null || true
+            retry gh issue edit "$ISSUE" --add-label service-error || true
+            retry gh issue close "$ISSUE" --reason "not planned"
           fi
