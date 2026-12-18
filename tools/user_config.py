@@ -30,6 +30,9 @@ so it's refused here, before anything is built.
 import io, json, re, sys, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent))
+import net
+
 ALLOWED_FILES = ('Configuration.h', 'Configuration_adv.h', '_Bootscreen.h', '_Statusscreen.h')
 REQUIRED_FILE = 'Configuration.h'
 MAX_ZIPS = 4               # Zips in one request
@@ -64,8 +67,10 @@ def download(url):
     if not URL_RE.fullmatch(url): raise Rejected('The attachment link must be a GitHub file attachment ending in `.zip`.')
     url = ''.join(c if c.isascii() else urllib.parse.quote(c) for c in url)
     req = urllib.request.Request(url, headers={'User-Agent': 'MarlinWebBuild'})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        data = r.read(MAX_ZIP + 1)
+    def read():
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.read(MAX_ZIP + 1)
+    data = net.retry(read)
     if len(data) > MAX_ZIP: raise Rejected(f'The zip is larger than {MAX_ZIP >> 20} MB. Include only the configuration files.')
     return data
 
