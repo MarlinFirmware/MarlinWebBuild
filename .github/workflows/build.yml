@@ -29,6 +29,7 @@ env:
   MARLIN_REPO: MarlinFirmware/Marlin
   CONFIGS_REPO: MarlinFirmware/Configurations
   DAILY_LIMIT: 5          # Build requests per user per 24h (repo owner exempt)
+  WAIT_MINUTES: 15        # A user's open request this recent blocks their next one (repo owner exempt)
 
 jobs:
   prepare:
@@ -105,6 +106,12 @@ jobs:
             SINCE="$(date -u -d '-1 day' +%Y-%m-%dT%H:%M:%SZ) -label:rejected"
             N=$(gh issue list --state all --label build-request --author "$AUTHOR" --search "created:>=$SINCE" --json number --jq length)
             (( N > DAILY_LIMIT )) && reject "Sorry, there's a limit of $DAILY_LIMIT build requests in 24 hours. Please try again later."
+
+            # One build at a time: an earlier request of theirs that's still open is still building.
+            # Past WAIT_MINUTES it no longer counts, in case a build got stuck and never closed its issue.
+            BUSY=$(gh issue list --state open --label build-request --author "$AUTHOR" --limit 100 --json number,createdAt \
+              --jq "[.[] | select(.number < $ISSUE and (.createdAt | fromdateiso8601) > (now - $WAIT_MINUTES * 60)) | .number] | max // empty")
+            [[ -n $BUSY ]] && reject "Please wait for your build in #$BUSY to finish before requesting another. This request doesn't count toward your limit."
           fi
 
           # parse_request.py checked the version and looked up its Marlin tag or branch

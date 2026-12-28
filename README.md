@@ -62,7 +62,8 @@ A build for the same Marlin commit, configuration folder (or uploaded files) and
 A stock example at a release that's already published in [MarlinBuilds](https://github.com/MarlinFirmware/MarlinBuilds)
 (tag = Marlin version, `builds/<config>/<env>/`) isn't built at all: its firmware is checked against the published
 SHA-256 and zipped with the example's configuration files, and the reply says where it came from.
-Users are limited to `DAILY_LIMIT` requests in 24 hours (see `build.yml`); the repo owner is exempt.
+Users are limited to `DAILY_LIMIT` requests in 24 hours and to one build at a time: a request is refused while
+an earlier one of theirs, less than `WAIT_MINUTES` old, is still open (see `build.yml`). The repo owner is exempt.
 
 ## Setting up your own copy
 
