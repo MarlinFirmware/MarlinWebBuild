@@ -47,6 +47,7 @@ jobs:
       env: ${{ steps.check.outputs.env }}
       envs: ${{ steps.check.outputs.envs }}
       board: ${{ steps.check.outputs.board }}
+      option: ${{ steps.check.outputs.option }}
       folder: ${{ steps.check.outputs.folder }}
       readme: ${{ steps.check.outputs.readme }}
       base: ${{ steps.check.outputs.base }}
@@ -91,6 +92,7 @@ jobs:
           CONFIG: ${{ steps.parse.outputs.config }}
           UPLOAD: ${{ steps.parse.outputs.upload }}
           REQ_ENV: ${{ steps.parse.outputs.env }}
+          REQ_BOARD: ${{ steps.parse.outputs.board }}
           OWNER: ${{ github.repository_owner }}
         run: |
           reject() {
@@ -117,7 +119,7 @@ jobs:
           # parse_request.py checked the version and looked up its Marlin tag or branch
           # and its Configurations ref (see tools/versions.py).
           RELEASE=true; [[ $VERSION == bugfix-* ]] && RELEASE=false
-          BASE='' MIGRATED=false CHANGES='' CONFIGS_SHA='' IMPORT=false RENAMED=''
+          BASE='' MIGRATED=false CHANGES='' CONFIGS_SHA='' IMPORT=false RENAMED='' OPTION=''
 
           if [[ $MODE == upload ]]; then
             # Download, unpack and check the user's zip(s). The URLs were validated by parse_request.py.
@@ -144,7 +146,7 @@ jobs:
             git -C _repo show "$MARLIN_SHA:Marlin/src/pins/pins.h" > _marlin/Marlin/src/pins/pins.h
             ENVS=$(python3 tools/marlin_index.py envs-dir _marlin _final 2>&1) \
               || reject "Sorry, your configuration can't be built with Marlin \`$VERSION\`: $ENVS"
-            BOARD=$(sed -nE 's/^[[:space:]]*#define[[:space:]]+MOTHERBOARD[[:space:]]+BOARD_([A-Za-z0-9_]+).*/\1/p' _final/Configuration.h | head -n1)
+            BOARD=$(python3 tools/marlin_index.py board _final)
             [[ -n $ENVS ]] || reject "Sorry, your board \`$BOARD\` has no build environment in Marlin \`$VERSION\`."
             WHAT="your configuration"
             TREE=$(cd _final && sha256sum -- * | sha256sum | cut -c1-40)
@@ -161,9 +163,17 @@ jobs:
 
             ENVS=$(python3 tools/marlin_index.py envs _marlin _cfg "$CONFIG" 2>&1) \
               || reject "Sorry, \`$CONFIG\` isn't a configuration I can build for Marlin \`$VERSION\`: $ENVS"
-            [[ -n $ENVS ]] || reject "Sorry, the board used by \`$CONFIG\` has no build environment in Marlin \`$VERSION\`."
-            BOARD=$(sed -nE 's/^[[:space:]]*#define[[:space:]]+MOTHERBOARD[[:space:]]+BOARD_([A-Za-z0-9_]+).*/\1/p' "_cfg/config/examples/$CONFIG/Configuration.h" | head -n1)
+            # An example that covers several boards: set its option for the board asked for.
+            # OPTION is that change ("`IS_BOARD_1_3` enabled"), empty when the files already select the board.
+            if [[ -n $REQ_BOARD ]]; then
+              OPTION=$(python3 tools/marlin_index.py set-board "_cfg/config/examples/$CONFIG" "$REQ_BOARD" 2> err.txt) \
+                || reject "Sorry, \`$CONFIG\` can't be built for the board \`$REQ_BOARD\`. $(tail -n1 err.txt)"
+              ENVS=$(python3 tools/marlin_index.py envs _marlin _cfg "$CONFIG")
+            fi
+            BOARD=$(python3 tools/marlin_index.py board "_cfg/config/examples/$CONFIG")
+            [[ -n $ENVS ]] || reject "Sorry, the board \`$BOARD\` used by \`$CONFIG\` has no build environment in Marlin \`$VERSION\`."
             WHAT="\`$CONFIG\`"
+            if [[ -n $OPTION ]]; then WHAT+=" with $OPTION (board \`$BOARD\`)"; fi
             MARLIN_SHA=$(git -C _marlin rev-parse HEAD)
             CONFIGS_SHA=$(git -C _cfg rev-parse HEAD)
             TREE=$(git -C _cfg rev-parse "HEAD:config/examples/$CONFIG")
@@ -184,7 +194,7 @@ jobs:
 
           # The key covers everything in the zip, so a zip packaged another way isn't reused
           README_SUM=$(if [[ $README == true ]]; then sha256sum < _readme/README.md; fi)
-          KEY=$(printf '%s\n' "$MARLIN_SHA" "$TREE" "$ENV" "$FOLDER" "$README_SUM" | sha256sum | cut -c1-16)
+          KEY=$(printf '%s\n' "$MARLIN_SHA" "$TREE" "$ENV" "$FOLDER" "$README_SUM" ${OPTION:+"$OPTION"} | sha256sum | cut -c1-16)
 
           CACHED=false
           gh release view builds --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "build-$KEY.zip" && CACHED=true
@@ -192,7 +202,7 @@ jobs:
           # A stock example at a release may already be built in MarlinFirmware/MarlinBuilds:
           # use that firmware instead of building it again (tools/prebuilt.py checks its SHA-256).
           PREBUILT=false PREBUILT_URL=''
-          if [[ $CACHED != true && $MODE == example && $RELEASE == true ]]; then
+          if [[ $CACHED != true && $MODE == example && $RELEASE == true && -z $OPTION ]]; then
             if python3 tools/prebuilt.py "$VERSION" "$CONFIG" "$ENV" _prebuilt > prebuilt.json 2> err.txt; then
               PREBUILT=true
               PREBUILT_URL=$(jq -r .url prebuilt.json)
@@ -207,6 +217,7 @@ jobs:
             echo "env=$ENV"
             echo "envs=$(echo $ENVS)"
             echo "board=$BOARD"
+            echo "option=$OPTION"
             echo "folder=$FOLDER"
             echo "readme=$README"
             echo "base=$BASE"
@@ -340,6 +351,7 @@ jobs:
       KEY: ${{ needs.prepare.outputs.key }}
       FOLDER: ${{ needs.prepare.outputs.folder }}
       BOARD: ${{ needs.prepare.outputs.board }}
+      OPTION: ${{ needs.prepare.outputs.option }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -355,6 +367,14 @@ jobs:
           ref: ${{ needs.prepare.outputs.configs_sha }}
           path: cfg
           sparse-checkout: config/examples/${{ needs.prepare.outputs.config }}
+          persist-credentials: false
+
+      # tools/marlin_index.py, to set the example's option for the board asked for
+      - uses: actions/checkout@v7
+        if: needs.prepare.outputs.option != ''
+        with:
+          path: webbuild
+          sparse-checkout: tools
           persist-credentials: false
 
       - uses: actions/download-artifact@v8
@@ -395,6 +415,8 @@ jobs:
             if [[ -f $SRC/report.txt ]]; then mv "$SRC/report.txt" out/MIGRATION_REPORT.txt; fi
           else
             SRC="cfg/config/examples/$CONFIG"
+            # The example's option for the board asked for, as the prepare job set it
+            if [[ -n $OPTION ]]; then python3 webbuild/tools/marlin_index.py set-board "$SRC" "$BOARD"; fi
           fi
           for f in Configuration.h Configuration_adv.h _Bootscreen.h _Statusscreen.h; do
             if [[ -f "$SRC/$f" ]]; then
@@ -460,6 +482,10 @@ jobs:
           else
             SOURCE="$CONFIG
           Configurations: https://github.com/$CONFIGS_REPO/tree/${{ needs.prepare.outputs.configs_sha }}/config/examples/${CONFIG// /%20}"
+            if [[ -n $OPTION ]]; then
+              SOURCE+="
+          Changed:       ${OPTION//\`/} in Configuration.h, for board $BOARD"
+            fi
           fi
           cat > out/BUILD_INFO.txt <<EOF
           Marlin version: $VERSION
@@ -508,6 +534,7 @@ jobs:
       PIO_ENV: ${{ needs.prepare.outputs.env }}
       ENVS: ${{ needs.prepare.outputs.envs }}
       BOARD: ${{ needs.prepare.outputs.board }}
+      OPTION: ${{ needs.prepare.outputs.option }}
       FOLDER: ${{ needs.prepare.outputs.folder }}
       README: ${{ needs.prepare.outputs.readme }}
       BASE: ${{ needs.prepare.outputs.base }}
@@ -547,6 +574,7 @@ jobs:
             WHAT="your configuration (board \`$BOARD\`)"
           else
             WHAT="configuration \`$CONFIG\`"
+            if [[ -n $OPTION ]]; then WHAT+=" with $OPTION (board \`$BOARD\`)"; fi
           fi
           ensure_release() {
             gh release view builds >/dev/null 2>&1 || \
