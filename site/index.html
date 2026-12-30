@@ -251,13 +251,13 @@
     for (const it of hits.slice(0, MAX_SHOWN)) {
       const li = document.createElement('li');
       li.innerHTML = `<button type="button"${it === selected ? ' aria-current="true"' : ''}>
-        <div class="path">${esc(it.path)}</div><div class="board">${esc(it.board || 'no MOTHERBOARD')}</div></button>`;
+        <div class="path">${esc(it.path)}</div><div class="board">${esc(it.boards ? it.boards.map(b => b.board).join(' or ') : it.board || 'no MOTHERBOARD')}</div></button>`;
       li.firstElementChild.addEventListener('click', () => select(it, true));
       ul.appendChild(li);
     }
   }
 
-  function issueUrl(it, env) {
+  function issueUrl(it, env, board) {
     const p = new URLSearchParams({
       template: 'build.yml',
       title: `Build: ${it.path} [${env}] (${data.version})`,
@@ -265,6 +265,7 @@
       config: it.path,
       env,
     });
+    if (board) p.set('board', board);
     return `https://github.com/${site.repo}/issues/new?${p}`;
   }
 
@@ -322,24 +323,40 @@
     saveUrl();
     const cfgUrl = `https://github.com/MarlinFirmware/Configurations/tree/${data.configs_ref}/config/examples/${it.path.split('/').map(encodeURIComponent).join('/')}`;
     const d = $('detail');
-    if (!it.envs.length) {
+    // An example that covers several boards lists them in it.boards, the one its files select first
+    const boards = (it.boards || [it]).filter(b => b.envs.length);
+    if (!boards.length) {
       d.innerHTML = `<h2>${esc(it.path)}</h2>
         <p>This configuration's board (<code>${esc(it.board || 'none')}</code>) has no build target in Marlin ${esc(data.version)},
         so it can't be built.</p><p><a href="${cfgUrl}" target="_blank" rel="noopener">View the configuration</a></p>`;
     } else {
       d.innerHTML = `<h2>${esc(it.path)}</h2>
-        <dl><dt>Marlin</dt><dd>${esc(data.version)}</dd><dt>Board</dt><dd>${esc(it.board)}</dd>
+        <dl><dt>Marlin</dt><dd>${esc(data.version)}</dd>${it.boards ? '' : `<dt>Board</dt><dd>${esc(it.board)}</dd>`}
           <dt>Source</dt><dd><a href="${cfgUrl}" target="_blank" rel="noopener">Configurations repo</a></dd></dl>
+        ${it.boards ? `<label for="board">Board</label>
+        <select id="board">${boards.map((b, i) => `<option value="${i}">${esc(b.board)}${b.change ? '' : ' (default)'}</option>`).join('')}</select>
+        <p class="hint" id="board-hint"></p>` : ''}
         <label for="env">Build environment</label>
-        <select id="env">${it.envs.map((e, i) => `<option value="${esc(e)}">${esc(e)}${i === 0 ? ' (default)' : ''}</option>`).join('')}</select>
-        <p class="hint">${it.envs.length > 1
-          ? 'Boards with several environments usually differ in chip size or bootloader. If unsure, start with the default.'
-          : 'This board has a single environment.'}</p>
+        <select id="env"></select>
+        <p class="hint" id="env-hint"></p>
         ${versionNote()}
         <a class="btn" id="go" target="_blank" rel="noopener">Request build on GitHub</a>`;
-      const sync = () => { $('go').href = issueUrl(it, $('env').value); };
+      const board = () => boards[it.boards ? $('board').value : 0];
+      const sync = () => { $('go').href = issueUrl(it, $('env').value, it.boards && board().board); };
+      const showBoard = () => {
+        const b = board();
+        $('env').innerHTML = b.envs.map((e, i) => `<option value="${esc(e)}">${esc(e)}${i === 0 ? ' (default)' : ''}</option>`).join('');
+        $('env-hint').textContent = b.envs.length > 1
+          ? 'Boards with several environments usually differ in chip size or bootloader. If unsure, start with the default.'
+          : 'This board has a single environment.';
+        if (it.boards) $('board-hint').innerHTML = b.change
+          ? `This example covers more than one board. For this one the build has <code>${esc(b.change)}</code> in its <code>Configuration.h</code>.`
+          : 'This example covers more than one board. This is the one its files are set for.';
+        sync();
+      };
+      if (it.boards) $('board').addEventListener('change', showBoard);
       $('env').addEventListener('change', sync);
-      sync();
+      showBoard();
     }
     render();
     if (fromClick && matchMedia('(max-width: 760px)').matches) $('detail').scrollIntoView({ behavior: 'smooth' });
@@ -352,7 +369,7 @@
       .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
       .then(j => {
         data = j;
-        for (const it of data.items) it._hay = norm(`${it.path} ${it.board || ''}`);
+        for (const it of data.items) it._hay = norm(`${it.path} ${(it.boards || [it]).map(b => b.board || '').join(' ')}`);
         $('ver').value = data.version;
         $('ver-hint').textContent = data.release
           ? `Latest patch release of Marlin ${data.series}, built from tag ${data.version}.`

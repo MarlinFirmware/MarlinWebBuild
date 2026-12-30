@@ -43,7 +43,7 @@ Releases don't get fixes once published.
 |---|---|
 | `site/` | Static picker page, deployed to GitHub Pages |
 | `.github/workflows/pages.yml` | Every 6 hours, indexes the example configs and their PlatformIO envs for every version, then redeploys the page |
-| `.github/ISSUE_TEMPLATE/build.yml` | Issue form the picker pre-fills (`?config=…&env=…`) |
+| `.github/ISSUE_TEMPLATE/build.yml` | Issue form the picker pre-fills (`?config=…&env=…`, and `&board=…` for an example that covers several boards) |
 | `.github/ISSUE_TEMPLATE/build-upload.yml` | Issue form for your own files: version, attached zip, optional env |
 | `.github/workflows/build.yml` | On a `build-request` issue: validate, build with PlatformIO, upload a zip to the `builds` release, reply and close |
 | `.github/workflows/prune.yml` | Daily: delete release assets older than 14 days, lock old requests |
@@ -51,7 +51,7 @@ Releases don't get fixes once published.
 | `tools/versions.py` | Lists the offered versions: `bugfix-2.1.x`, plus the newest tag of each Marlin series with an `lts-<series>` branch, from 2.0.7 on, and its Configurations ref |
 | `tools/build_site.py` | Writes `site/versions.json` and one `site/index/<version>.json` per version |
 | `tools/matrix.py` | Picks the builds for `version-check.yml` |
-| `tools/marlin_index.py` | Maps example configs to envs, using the same `pins.h` lookup as Marlin's `mfenvs` |
+| `tools/marlin_index.py` | Maps example configs to envs, using the same `pins.h` lookup as Marlin's `mfenvs`. Finds the boards an example covers and sets the option that selects one |
 | `tools/parse_request.py` | Parses and validates the issue form text |
 | `tools/user_config.py` | Downloads the attached zips, unpacks the config files and checks them (see above) |
 | `tools/package.py` | Picks the SD card folder for the firmware, and finds the example's README and prepares it for the reply |

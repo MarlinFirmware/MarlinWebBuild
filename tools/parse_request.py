@@ -2,10 +2,11 @@
 """
 Parse a build-request issue body (GitHub issue form markdown) from $ISSUE_BODY.
 
-Writes version=..., marlin_ref=..., configs_ref=..., mode=..., config=..., upload=... and env=...
+Writes version=..., marlin_ref=..., configs_ref=..., mode=..., config=..., upload=..., board=... and env=...
 to $GITHUB_OUTPUT (or stdout), or exits non-zero with a message suitable for posting back to the user.
 
-mode=example builds an example from MarlinFirmware/Configurations (config=<path>).
+mode=example builds an example from MarlinFirmware/Configurations (config=<path>),
+for board=<name> if the example covers several boards and one was asked for.
 mode=upload builds the user's own files, attached as one or more zips (upload=<attachment URLs, space separated>).
 """
 
@@ -15,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import versions, user_config
 
-FIELDS = {'Marlin version': 'version', 'Configuration': 'config', 'Build environment': 'env',
+FIELDS = {'Marlin version': 'version', 'Configuration': 'config', 'Board': 'board', 'Build environment': 'env',
           'Configuration files': 'files'}
 MULTILINE = {'files'}
 PATH_RE = re.compile(r"^[\w .,+&()'-]+(/[\w .,+&()'-]+)*$")
@@ -40,6 +41,8 @@ def main():
     req = parse(os.environ.get('ISSUE_BODY', ''))
     config = req.get('config', '').strip('/ ').strip('`')
     env = req.get('env', '').strip('`')
+    board = req.get('board', '').strip('` ')
+    if board.startswith('BOARD_'): board = board[len('BOARD_'):]
     version = req.get('version', '').strip('` ') or versions.BUGFIX   # Older requests have no version
     if config.startswith('config/examples/'): config = config[len('config/examples/'):]
 
@@ -56,18 +59,20 @@ def main():
                      "then open a new request and drag the zip into the *Configuration files* box.")
         if len(urls) > user_config.MAX_ZIPS:
             sys.exit(f"{len(urls)} zips were attached. Put the configuration files in one zip, or at most {user_config.MAX_ZIPS}.")
-        upload, config = ' '.join(urls), ''
+        upload, config, board = ' '.join(urls), '', ''
     elif not config:
         sys.exit("No configuration was given.")
     if mode == 'example' and (len(config) > 200 or not PATH_RE.match(config) or any(p in ('.', '..') for p in config.split('/'))):
         sys.exit(f"`{config[:200]}` is not a valid configuration path.")
+    if board and (len(board) > 64 or not ENV_RE.match(board)):
+        sys.exit(f"`{board[:64]}` is not a valid board name.")
     if env and (len(env) > 64 or not ENV_RE.match(env)):
         sys.exit(f"`{env[:64]}` is not a valid environment name.")
 
     dest = os.environ.get('GITHUB_OUTPUT')
     with open(dest, 'a') if dest else sys.stdout as f:
         f.write(f"version={version}\nmarlin_ref={refs[0]}\nconfigs_ref={refs[1]}\n"
-                f"mode={mode}\nconfig={config}\nupload={upload}\nenv={env}\n")
+                f"mode={mode}\nconfig={config}\nupload={upload}\nboard={board}\nenv={env}\n")
 
 if __name__ == '__main__':
     main()
