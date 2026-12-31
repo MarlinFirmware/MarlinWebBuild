@@ -24,10 +24,13 @@ the build. They're removed, and the summary has "import": true so the user can b
 
 SHOW_CUSTOM_BOOTSCREEN and CUSTOM_STATUS_SCREEN_IMAGE make Marlin include _Bootscreen.h
 and _Statusscreen.h. A configuration that enables one without its file can't compile,
-so it's refused here, before anything is built.
+so it's refused here, before anything is built. The exception is a configuration that
+names the example it came from (CONFIG_EXAMPLES_DIR): a missing file is then taken from
+that example, at the Configurations ref in the CONFIGS_REF environment variable, and the
+summary lists it in "defaults", and its option in "options", so the user can be told.
 """
 
-import io, json, re, sys, urllib.parse, urllib.request, zipfile
+import io, json, os, re, sys, urllib.error, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -55,6 +58,10 @@ BANNED = [(re.compile(r'##|%:%:'), 'token pasting (##)'),
 
 # Options whose bitmap file Marlin includes from beside the configuration files
 SCREEN_FILES = (('SHOW_CUSTOM_BOOTSCREEN', '_Bootscreen.h'), ('CUSTOM_STATUS_SCREEN_IMAGE', '_Statusscreen.h'))
+
+# The example a configuration came from, as its stock files state it
+EXAMPLES_DIR_RE = re.compile(r'^[ \t]*#[ \t]*define[ \t]+CONFIG_EXAMPLES_DIR[ \t]+"([^"\n]+)"', re.M)
+EXAMPLE_URL = 'https://raw.githubusercontent.com/MarlinFirmware/Configurations/{ref}/config/examples/{path}'
 
 IMPORT_ERROR_RE = re.compile(r"""\s*#\s*error\s+"(?:Don't build with import-|Use the 'bugfix\.\.\.' or 'release\.\.\.' configurations)""")
 
@@ -163,19 +170,64 @@ def check_files(files):
 def enabled(code, option):
     return re.search(rf'^[ \t]*#[ \t]*define[ \t]+{option}\b', code, re.M) is not None
 
-def check_screen_files(files):
-    """Refuse a configuration that enables a custom screen without its bitmap file."""
+def examples_dir(files):
+    """The example folder the configuration names in CONFIG_EXAMPLES_DIR, or None."""
+    for f in ('Configuration.h', 'Configuration_adv.h'):
+        # Comments are blanked to skip a disabled line; the name is then read from the line itself
+        code = strip_code(files.get(f, ''))
+        m = re.search(r'^[ \t]*#[ \t]*define[ \t]+CONFIG_EXAMPLES_DIR\b', code, re.M)
+        if not m: continue
+        lineno = code.count('\n', 0, m.start())
+        m = EXAMPLES_DIR_RE.match(files[f].replace('\r\n', '\n').split('\n')[lineno])
+        if not m: continue
+        parts = m.group(1).strip('/').split('/')
+        # Only a plain folder path: it becomes part of a URL
+        if all(p and p not in ('.', '..') and re.fullmatch(r'[\w .()+,&\'-]+', p) for p in parts):
+            return '/'.join(parts)
+    return None
+
+def fetch_example(example, name, ref):
+    """The text of a file of an example, or None if the example doesn't have it."""
+    url = EXAMPLE_URL.format(ref=urllib.parse.quote(ref, safe=''), path=urllib.parse.quote(f'{example}/{name}'))
+    req = urllib.request.Request(url, headers={'User-Agent': 'MarlinWebBuild'})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            raw = r.read(MAX_FILE + 1)
+    except urllib.error.HTTPError as e:
+        if e.code == 404: return None
+        raise Rejected(f"`{name}` wasn't attached, and the example's couldn't be downloaded ({e}). Please try again.")
+    except OSError as e:
+        raise Rejected(f"`{name}` wasn't attached, and the example's couldn't be downloaded ({e}). Please try again.")
+    if len(raw) > MAX_FILE: return None
+    return raw.decode('utf-8', errors='replace')
+
+def check_screen_files(files, ref=None):
+    """Refuse a configuration that enables a custom screen without its bitmap file, unless
+    the example it names has the file: that's added to files.
+    Returns (added names, their options, example)."""
     code = '\n'.join(strip_code(files.get(f, '')) for f in ('Configuration.h', 'Configuration_adv.h'))
-    missing = []
+    needed = []
     for option, name in SCREEN_FILES:
         if name in files or not enabled(code, option): continue
         # The FTDI EVE touch UI has its own boot screen and doesn't use _Bootscreen.h
         if name == '_Bootscreen.h' and enabled(code, 'TOUCH_UI_FTDI_EVE'): continue
-        missing.append(f'`{option}` is enabled, which needs a `{name}`')
+        needed.append((option, name))
+    if not needed: return [], [], None
+
+    example = examples_dir(files) if ref else None
+    missing = []
+    for option, name in needed:
+        text = fetch_example(example, name, ref) if example else None
+        if text is None: missing.append(f'`{option}` is enabled, which needs a `{name}`')
+        else: files[name] = text
     if missing:
-        raise Rejected(' and '.join(missing) + ', but none was attached. Add the missing '
-                       + ('files' if len(missing) > 1 else 'file') + ' to the zip, or disable the '
-                       + ('options' if len(missing) > 1 else 'option') + '.')
+        many = len(missing) > 1
+        msg = ' and '.join(missing) + ', but none was attached'
+        if example:
+            msg += f", and the example your files name (`{example}`) doesn't have {'them' if many else 'one'}"
+        raise Rejected(msg + '. Add the missing ' + ('files' if many else 'file') + ' to the zip, or disable the '
+                       + ('options' if many else 'option') + '.')
+    return [name for _, name in needed], [option for option, _ in needed], example
 
 def strip_import(files):
     """Remove the import-2.1.x #error lines from Configuration.h. True if there were any."""
@@ -195,7 +247,7 @@ def main(argv):
         if 3 <= len(argv) <= MAX_ZIPS + 2 and argv[0] == 'fetch':
             files, ignored, renamed = unpack_all([download(url) for url in argv[1:-1]])
             check_files(files)
-            check_screen_files(files)
+            defaults, options, example = check_screen_files(files, os.environ.get('CONFIGS_REF'))
             imported = strip_import(files)
             save(files, Path(argv[-1]))
         elif len(argv) == 2 and argv[0] == 'check':
@@ -203,7 +255,7 @@ def main(argv):
             files = {f: (d / f).read_text(errors='replace') for f in ALLOWED_FILES if (d / f).is_file()}
             ignored, renamed = [], []
             check_files(files)
-            check_screen_files(files)
+            defaults, options, example = check_screen_files(files)
             imported = strip_import(files)
         else:
             sys.exit(__doc__)
@@ -211,7 +263,8 @@ def main(argv):
         sys.exit(str(e))
     except OSError as e:
         sys.exit(f"The attachment couldn't be downloaded ({e}).")
-    print(json.dumps({'files': sorted(files), 'ignored': ignored[:20], 'renamed': renamed, 'import': imported}))
+    print(json.dumps({'files': sorted(files), 'ignored': ignored[:20], 'renamed': renamed, 'import': imported,
+                      'defaults': defaults, 'options': options, 'example': example}))
 
 if __name__ == '__main__':
     main(sys.argv[1:])
