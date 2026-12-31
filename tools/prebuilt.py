@@ -25,6 +25,9 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+sys.path.insert(0, str(Path(__file__).parent))
+import net
+
 REPO = 'MarlinFirmware/MarlinBuilds'
 VERSION_RE = re.compile(r'^\d+\.\d+\.\d+(\.\d+)?$')
 FIRMWARE_RE = re.compile(r'^[A-Za-z0-9_.-]+\.(bin|hex|srec|uf2|cbd)$')
@@ -36,8 +39,10 @@ def get(url, api=False):
     if api:
         headers['Accept'] = 'application/vnd.github+json'
         if os.environ.get('GH_TOKEN'): headers['Authorization'] = 'Bearer ' + os.environ['GH_TOKEN']
-    with urlopen(Request(url, headers=headers), timeout=60) as r:
-        data = r.read(MAX_ZIP + 1)
+    def read():
+        with urlopen(Request(url, headers=headers), timeout=60) as r:
+            return r.read(MAX_ZIP + 1)
+    data = net.retry(read)
     if len(data) > MAX_ZIP: raise ValueError(f'{url} is too large')
     return data
 

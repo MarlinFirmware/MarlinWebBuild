@@ -3,13 +3,14 @@
 Parse a build-request issue body (GitHub issue form markdown) from $ISSUE_BODY.
 
 Writes version=..., marlin_ref=..., configs_ref=..., mode=..., config=..., upload=... and env=...
-to $GITHUB_OUTPUT (or stdout), or exits non-zero with a message suitable for posting back to the user.
+to $GITHUB_OUTPUT (or stdout), or exits with status 1 and a message suitable for posting back to the user.
+Exits with status 2 when the request couldn't be checked, such as a version lookup that failed.
 
 mode=example builds an example from MarlinFirmware/Configurations (config=<path>).
 mode=upload builds the user's own files, attached as one or more zips (upload=<attachment URLs, space separated>).
 """
 
-import os, re, sys
+import os, re, sys, traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -70,4 +71,8 @@ def main():
                 f"mode={mode}\nconfig={config}\nupload={upload}\nenv={env}\n")
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception:
+        traceback.print_exc()
+        sys.exit(2)
