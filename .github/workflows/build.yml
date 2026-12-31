@@ -4,6 +4,7 @@
 #
 # A request that isn't built gets the label "rejected", and one whose build
 # fails gets "build-failed", so both can be found among the closed issues.
+# An upload that got a missing screen file from its example gets "example-screen-files".
 #
 # Two kinds of request (see tools/parse_request.py):
 #   example  an example from MarlinFirmware/Configurations
@@ -208,6 +209,12 @@ jobs:
             else
               echo "Building instead: $(cat err.txt)"
             fi
+          fi
+
+          # Mark the requests that got a screen file from their example, to see how often it happens
+          if [[ -n $DEFAULTS ]]; then
+            gh label create example-screen-files --color 1D76DB --description "Missing screen file taken from the example" 2>/dev/null || true
+            gh issue edit "$ISSUE" --add-label example-screen-files || true
           fi
 
           {
