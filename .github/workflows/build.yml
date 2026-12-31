@@ -59,6 +59,9 @@ jobs:
       prebuilt: ${{ steps.check.outputs.prebuilt }}
       prebuilt_url: ${{ steps.check.outputs.prebuilt_url }}
       import: ${{ steps.check.outputs.import }}
+      defaults: ${{ steps.check.outputs.defaults }}
+      example: ${{ steps.check.outputs.example }}
+      options: ${{ steps.check.outputs.options }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -117,7 +120,7 @@ jobs:
           # parse_request.py checked the version and looked up its Marlin tag or branch
           # and its Configurations ref (see tools/versions.py).
           RELEASE=true; [[ $VERSION == bugfix-* ]] && RELEASE=false
-          BASE='' MIGRATED=false CHANGES='' CONFIGS_SHA='' IMPORT=false RENAMED=''
+          BASE='' MIGRATED=false CHANGES='' CONFIGS_SHA='' IMPORT=false RENAMED='' DEFAULTS='' EXAMPLE='' OPTIONS=''
 
           if [[ $MODE == upload ]]; then
             # Download, unpack and check the user's zip(s). The URLs were validated by parse_request.py.
@@ -126,6 +129,10 @@ jobs:
               || reject "Sorry, I can't use the attached configuration: $(tail -n1 err.txt)"
             IMPORT=$(jq -r .import upload.json)
             RENAMED=$(jq -r '.renamed | map("`" + . + "`") | join(", ")' upload.json)
+            # Screen files that weren't attached, taken from the example the configuration names
+            DEFAULTS=$(jq -r '.defaults | map("`" + . + "`") | join(" or ")' upload.json)
+            EXAMPLE=$(jq -r '.example // ""' upload.json)
+            OPTIONS=$(jq -r '.options | map("`" + . + "`") | join(" and ")' upload.json)
 
             # Full history (bare, ~300 MB) lets config-migrate.py find the stock files the user started from
             git clone -q --bare "https://github.com/$MARLIN_REPO" _repo
@@ -135,6 +142,8 @@ jobs:
             for f in _Bootscreen.h _Statusscreen.h; do
               if [[ -f "_upload/$f" ]]; then cp "_upload/$f" _final/; fi
             done
+            # The example's files aren't the user's: keep them out of the "original" folder
+            for f in $(jq -r '.defaults[]' upload.json); do rm "_upload/$f"; done
             BASE=$(jq -r .base migrate.json)
             MIGRATED=$(jq -r .migrated migrate.json)
             CHANGES=$(jq -r '.counts | to_entries | map("\(.value) \(.key | ascii_downcase | sub(" \\(.*"; ""))") | join(", ")' migrate.json)
@@ -219,6 +228,9 @@ jobs:
             echo "prebuilt=$PREBUILT"
             echo "prebuilt_url=$PREBUILT_URL"
             echo "import=$IMPORT"
+            echo "defaults=$DEFAULTS"
+            echo "example=$EXAMPLE"
+            echo "options=$OPTIONS"
           } >> "$GITHUB_OUTPUT"
 
           if [[ $CACHED != true && $PREBUILT != true ]]; then
@@ -231,6 +243,9 @@ jobs:
               if [[ $IMPORT == true ]]; then
                 MSG+=" Your \`Configuration.h\` came from the \`import-2.1.x\` branch of the Configurations repo, so I removed its two \`#error\` lines. Next time, download from the branch matching your Marlin version, such as \`bugfix-2.1.x\`."
                 UNCHANGED='otherwise unchanged'
+              fi
+              if [[ -n $DEFAULTS ]]; then
+                MSG+=" Your upload had no $DEFAULTS, which your configuration needs, so I used the example's instead (\`$EXAMPLE\`, from your \`CONFIG_EXAMPLES_DIR\`). To use your own screen, add its file to the zip. If you meant to have no custom screen, disable $OPTIONS."
               fi
               if [[ $MIGRATED == true ]]; then
                 MSG+=" Your files are based on Marlin \`$BASE\`, so I migrated them to \`$VERSION\` ($CHANGES). The migrated files and a report come with the firmware."
@@ -517,6 +532,9 @@ jobs:
       PREBUILT: ${{ needs.prepare.outputs.prebuilt }}
       PREBUILT_URL: ${{ needs.prepare.outputs.prebuilt_url }}
       IMPORT: ${{ needs.prepare.outputs.import }}
+      DEFAULTS: ${{ needs.prepare.outputs.defaults }}
+      EXAMPLE: ${{ needs.prepare.outputs.example }}
+      OPTIONS: ${{ needs.prepare.outputs.options }}
       BUILD_RESULT: ${{ needs.build.result }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
@@ -575,6 +593,9 @@ jobs:
               fi
               if [[ $MODE == upload && $IMPORT == true ]]; then
                 echo "Your \`Configuration.h\` came from the \`import-2.1.x\` branch of the Configurations repo, so I removed its two \`#error\` lines. Next time, download from the branch matching your Marlin version, such as \`bugfix-2.1.x\`."
+              fi
+              if [[ $MODE == upload && -n $DEFAULTS ]]; then
+                echo "Your upload had no $DEFAULTS, which your configuration needs, so I used the example's instead (\`$EXAMPLE\`, from your \`CONFIG_EXAMPLES_DIR\`). To use your own screen, add its file to the zip. If you meant to have no custom screen, disable $OPTIONS."
               fi
               if [[ -n $FOLDER ]]; then
                 echo
