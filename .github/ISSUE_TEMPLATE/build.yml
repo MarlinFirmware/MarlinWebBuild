@@ -24,6 +24,16 @@ body:
     validations:
       required: true
   - type: input
+    id: board
+    attributes:
+      label: Board
+      description: Only for an example that covers more than one board, e.g. `MKS_ROBIN_NANO_V1_3_F4`. Leave blank to use the example as it is.
+  - type: input
+    id: options
+    attributes:
+      label: Options
+      description: Only for an example that has options of its own, e.g. `OPTION_USE_BLTOUCH=on, OPTION_TRIGORILLA_VERSION=1`. They are listed on the picker. Leave blank to use the example as it is.
+  - type: input
     id: env
     attributes:
       label: Build environment

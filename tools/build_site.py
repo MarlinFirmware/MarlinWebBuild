@@ -37,11 +37,7 @@ def index_version(v, work):
     run('-C', str(cfg), 'sparse-checkout', 'set', '--no-cone', '/config/examples/**/Configuration.h')
     configs_sha = subprocess.run(['git', '-C', str(cfg), 'rev-parse', 'HEAD'],
                                  check=True, capture_output=True, text=True).stdout.strip()
-    items = []
-    for rel, d in marlin_index.example_dirs(cfg):
-        board = marlin_index.board_of(d)
-        items.append({'path': rel, 'board': board,
-                      'envs': marlin_index.envs_for(None, board, pins) if board else []})
+    items = [marlin_index.index_item(rel, d, pins) for rel, d in marlin_index.example_dirs(cfg)]
     return {'version': v['version'], 'release': v['release'], 'series': v.get('series'), 'configs_ref': cfg_ref,
             'marlin': v['marlin'], 'configs': configs_sha, 'items': items}
 

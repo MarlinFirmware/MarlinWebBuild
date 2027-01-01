@@ -106,6 +106,14 @@
   footer code { font-family: var(--mono); }
   label.gap { margin-top: 14px; }
   label.check { display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; }
+  fieldset { border: 1px solid var(--border); border-radius: 4px; margin: 14px 0; padding: 8px 12px 12px; min-width: 0; }
+  legend { font-weight: 600; padding: 0 4px; }
+  .opt { margin: 8px 0 0; }
+  .opt label { margin: 0; font-weight: 400; }
+  .opt label.check { align-items: flex-start; }
+  .opt label.check input { margin-top: 5px; }
+  .opt code { display: block; color: var(--muted); font-size: .8rem; font-family: var(--mono); overflow-wrap: anywhere; }
+  .opt select { margin-top: 4px; }
   label.check input { width: auto; margin: 0; accent-color: var(--btn); }
   [hidden] { display: none !important; }
   @media (max-width: 480px) {
@@ -178,7 +186,7 @@
       <ol>
         <li>Choose a Marlin version. <b>bugfix-2.1.x</b> has the latest fixes.</li>
         <li>Search for your printer and select its configuration, or check <b>Supply your own configs</b> to build from your own files.</li>
-        <li>Choose a build environment (the default suits most boards).</li>
+        <li>Set the options, if the example has any, and choose a build environment (the default suits most boards).</li>
         <li>Click <b>Request build</b>. GitHub opens a pre-filled request. Submit it.</li>
         <li>A few minutes later a download link is posted on that request, and GitHub emails you.</li>
       </ol>
@@ -251,13 +259,41 @@
     for (const it of hits.slice(0, MAX_SHOWN)) {
       const li = document.createElement('li');
       li.innerHTML = `<button type="button"${it === selected ? ' aria-current="true"' : ''}>
-        <div class="path">${esc(it.path)}</div><div class="board">${esc(it.board || 'no MOTHERBOARD')}</div></button>`;
+        <div class="path">${esc(it.path)}</div><div class="board">${esc(it.boards ? it.boards.map(b => b.board).join(' or ') : it.board || 'no MOTHERBOARD')}</div></button>`;
       li.firstElementChild.addEventListener('click', () => select(it, true));
       ul.appendChild(li);
     }
   }
 
-  function issueUrl(it, env) {
+  // An example's own options: a checkbox for each, a list for one with values,
+  // and one list for options that exclude each other
+  function optionFields(options) {
+    const done = new Set();
+    return options.map((o, i) => {
+      const what = esc(o.text || o.name);
+      if (o.values) return `<div class="opt"><label for="opt${i}">${what}<code>${esc(o.name)}</code></label>
+        <select id="opt${i}" data-name="${esc(o.name)}" data-was="${esc(o.value)}">${o.values.map(([v, t]) =>
+          `<option value="${esc(v)}"${v === o.value ? ' selected' : ''}>${esc(t ? `${v}: ${t}` : v)}${v === o.value ? ' (default)' : ''}</option>`).join('')}</select></div>`;
+      if (o.group === undefined) return `<div class="opt"><label class="check"><input type="checkbox" data-name="${esc(o.name)}"${o.on ? ' checked' : ''}>
+        <span>${what}<code>${esc(o.name)}</code></span></label></div>`;
+      if (done.has(o.group)) return '';
+      done.add(o.group);
+      const all = options.filter(x => x.group === o.group), on = all.find(x => x.on);
+      return `<div class="opt"><label for="opt${i}">One of these</label>
+        <select id="opt${i}" data-group="1" data-was="${on ? esc(on.name) : ''}">${on ? '' : '<option value="">As the example is (default)</option>'}${all.map(x =>
+          `<option value="${esc(x.name)}"${x === on ? ' selected' : ''}>${esc(x.text ? `${x.text} (${x.name})` : x.name)}${x === on ? ' (default)' : ''}</option>`).join('')}</select></div>`;
+    }).join('');
+  }
+
+  // The options that differ from the example's files, as the request form takes them
+  function changedOptions() {
+    return [...document.querySelectorAll('#options input, #options select')].flatMap(e =>
+      e.type === 'checkbox' ? (e.checked === e.defaultChecked ? [] : [`${e.dataset.name}=${e.checked ? 'on' : 'off'}`])
+      : e.value === e.dataset.was ? []
+      : [e.dataset.group ? `${e.value}=on` : `${e.dataset.name}=${e.value}`]).join(', ');
+  }
+
+  function issueUrl(it, env, board) {
     const p = new URLSearchParams({
       template: 'build.yml',
       title: `Build: ${it.path} [${env}] (${data.version})`,
@@ -265,6 +301,9 @@
       config: it.path,
       env,
     });
+    if (board) p.set('board', board);
+    const options = changedOptions();
+    if (options) p.set('options', options);
     return `https://github.com/${site.repo}/issues/new?${p}`;
   }
 
@@ -322,24 +361,42 @@
     saveUrl();
     const cfgUrl = `https://github.com/MarlinFirmware/Configurations/tree/${data.configs_ref}/config/examples/${it.path.split('/').map(encodeURIComponent).join('/')}`;
     const d = $('detail');
-    if (!it.envs.length) {
+    // An example that covers several boards lists them in it.boards, the one its files select first
+    const boards = (it.boards || [it]).filter(b => b.envs.length);
+    if (!boards.length) {
       d.innerHTML = `<h2>${esc(it.path)}</h2>
         <p>This configuration's board (<code>${esc(it.board || 'none')}</code>) has no build target in Marlin ${esc(data.version)},
         so it can't be built.</p><p><a href="${cfgUrl}" target="_blank" rel="noopener">View the configuration</a></p>`;
     } else {
       d.innerHTML = `<h2>${esc(it.path)}</h2>
-        <dl><dt>Marlin</dt><dd>${esc(data.version)}</dd><dt>Board</dt><dd>${esc(it.board)}</dd>
+        <dl><dt>Marlin</dt><dd>${esc(data.version)}</dd>${it.boards ? '' : `<dt>Board</dt><dd>${esc(it.board)}</dd>`}
           <dt>Source</dt><dd><a href="${cfgUrl}" target="_blank" rel="noopener">Configurations repo</a></dd></dl>
+        ${it.boards ? `<label for="board">Board</label>
+        <select id="board">${boards.map((b, i) => `<option value="${i}">${esc(b.board)}${b.change ? '' : ' (default)'}</option>`).join('')}</select>
+        <p class="hint" id="board-hint"></p>` : ''}
+        ${it.options ? `<fieldset id="options"><legend>Options</legend>${optionFields(it.options)}</fieldset>` : ''}
         <label for="env">Build environment</label>
-        <select id="env">${it.envs.map((e, i) => `<option value="${esc(e)}">${esc(e)}${i === 0 ? ' (default)' : ''}</option>`).join('')}</select>
-        <p class="hint">${it.envs.length > 1
-          ? 'Boards with several environments usually differ in chip size or bootloader. If unsure, start with the default.'
-          : 'This board has a single environment.'}</p>
+        <select id="env"></select>
+        <p class="hint" id="env-hint"></p>
         ${versionNote()}
         <a class="btn" id="go" target="_blank" rel="noopener">Request build on GitHub</a>`;
-      const sync = () => { $('go').href = issueUrl(it, $('env').value); };
+      const board = () => boards[it.boards ? $('board').value : 0];
+      const sync = () => { $('go').href = issueUrl(it, $('env').value, it.boards && board().board); };
+      const showBoard = () => {
+        const b = board();
+        $('env').innerHTML = b.envs.map((e, i) => `<option value="${esc(e)}">${esc(e)}${i === 0 ? ' (default)' : ''}</option>`).join('');
+        $('env-hint').textContent = b.envs.length > 1
+          ? 'Boards with several environments usually differ in chip size or bootloader. If unsure, start with the default.'
+          : 'This board has a single environment.';
+        if (it.boards) $('board-hint').innerHTML = b.change
+          ? `This example covers more than one board. For this one the build has <code>${esc(b.change)}</code> in its <code>Configuration.h</code>.`
+          : 'This example covers more than one board. This is the one its files are set for.';
+        sync();
+      };
+      if (it.boards) $('board').addEventListener('change', showBoard);
       $('env').addEventListener('change', sync);
-      sync();
+      if (it.options) $('options').addEventListener('change', sync);
+      showBoard();
     }
     render();
     if (fromClick && matchMedia('(max-width: 760px)').matches) $('detail').scrollIntoView({ behavior: 'smooth' });
@@ -352,7 +409,7 @@
       .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
       .then(j => {
         data = j;
-        for (const it of data.items) it._hay = norm(`${it.path} ${it.board || ''}`);
+        for (const it of data.items) it._hay = norm(`${it.path} ${(it.boards || [it]).map(b => b.board || '').join(' ')}`);
         $('ver').value = data.version;
         $('ver-hint').textContent = data.release
           ? `Latest patch release of Marlin ${data.series}, built from tag ${data.version}.`
