@@ -7,12 +7,19 @@ Helpers for mapping MarlinFirmware/Configurations examples to PlatformIO envs.
   marlin_index.py envs-dir <marlin_root> <config_dir>        -> envs for the board in <config_dir>/Configuration.h
   marlin_index.py board <config_dir>                         -> the board in <config_dir>/Configuration.h
   marlin_index.py boards <config_dir>                        -> every board it can be built for, and the option that selects each
-  marlin_index.py set-board <config_dir> <board>             -> edit <config_dir>/Configuration.h to select <board>; prints the change
+  marlin_index.py options <config_dir>                       -> JSON list of the example's own options (OPTION_...)
+  marlin_index.py customize <config_dir> <board> <options>   -> edit <config_dir>/Configuration.h to set <options> and select <board>,
+                                                                either of them empty to leave it as it is; prints the change
 
 The board is the MOTHERBOARD in effect: where a Configuration.h picks one of
 several inside #if blocks, the options set in that file decide which.
 Such a file can be built for each of those boards, by setting the option the
-#if tests: Elegoo/Neptune 2 has `//#define IS_BOARD_1_3` for its second board.
+#if tests: Elegoo/Neptune 2 has `//#define OPTION_IS_BOARD_1_3` for its second board.
+
+An example's own options start with OPTION_ and say on their line what they do:
+  //#define OPTION_USE_BLTOUCH     // Enable for an installed BLTouch
+  #define OPTION_PULLEY_TEETH 16   // :[16, 18, 20] X and Y pulley teeth
+<options> is a comma-separated list: OPTION_A=on, OPTION_B=off, OPTION_C=18. A name alone is "on".
 
 <path> is relative to <configs_root>/config/examples, e.g. "Creality/Ender-3/CrealityV422".
 Env discovery follows Marlin's buildroot/bin/mfenvs (pins.h "env:" comments).
@@ -24,6 +31,9 @@ from pathlib import Path
 MB_RE = re.compile(r'^[ \t]*#define[ \t]+MOTHERBOARD[ \t]+BOARD_(\w+)', re.M)
 ENV_RE = re.compile(r'(?:env|lin):(\S+)')
 FUNC_NAMES = ('ENABLED', 'DISABLED', 'ALL', 'BOTH', 'ANY', 'EITHER', 'NONE', 'defined')
+OPTION_RE = re.compile(r'^(//[ \t]*)?#define[ \t]+(OPTION_\w+)(?:[ \t]+([-\w.]+))?[ \t]*(?://[ \t]*(.*?))?[ \t]*$', re.M)
+VALUES_RE = re.compile(r':(?:\[([^\]]*)\]|\{([^}]*)\})[ \t]*')
+ONE_OPTION_RE = re.compile(r'(?:ENABLED|defined)\s*\(\s*(OPTION_\w+)\s*\)')
 DIRECTIVE_RE = re.compile(r'^\s*#\s*(\w+)\s*(.*)$')
 FUNC_RE = re.compile(r'\b(ENABLED|DISABLED|ALL|BOTH|ANY|EITHER|NONE|defined)\s*(?:\(([^()]*)\)|(\w+))')
 EXPR_RE = re.compile(r'(?:\s|\d+|[()<>+-]|[=!<>]=|\b(?:and|or|not)\b)*')
@@ -176,6 +186,114 @@ def with_board(text, board):
             return (set_option(text, c['option'], c['value']) if c['option'] else text), c
     return None, None
 
+def _exclusive(text):
+    """
+    Sets of options that exclude each other: those an #if / #elif block tests one
+    at a time, so that only the first one enabled counts.
+    """
+    stack, groups = [], []
+    for line in _no_block_comments(text).splitlines():
+        m = DIRECTIVE_RE.match(line.split('//', 1)[0])
+        if not m: continue
+        word, rest = m.group(1), m.group(2).strip()
+        if word in ('if', 'elif'):
+            one = ONE_OPTION_RE.fullmatch(rest)
+            one = one.group(1) if one else None
+        if word == 'if': stack.append([one])
+        elif word in ('ifdef', 'ifndef'): stack.append([None])
+        elif word == 'elif' and stack: stack[-1].append(one)
+        elif word == 'endif' and stack:
+            names = set(stack.pop())
+            if None in names or len(names) < 2: continue
+            for g in [g for g in groups if g & names]:
+                names |= g
+                groups.remove(g)
+            groups.append(names)
+    return groups
+
+def example_options(text):
+    """
+    The example's own options, in file order: each has its 'name', its 'text' (what it's for),
+    and either 'on' or its 'value' with the 'values' it can have, as [value, label] pairs.
+    Options that exclude each other have the same 'group' number.
+    An option with a value that doesn't list its values is left out.
+    """
+    groups = _exclusive(text)
+    found = {}
+    for m in OPTION_RE.finditer(_no_block_comments(text)):
+        off, name, value, comment = m.groups()
+        if name in found: continue
+        values = VALUES_RE.match(comment or '')
+        o = {'name': name, 'text': (comment or '')[values.end() if values else 0:]}
+        if value:
+            if not values or off: continue
+            if values.group(1) is not None: pairs = [[v.strip(' \'"'), ''] for v in values.group(1).split(',')]
+            else: pairs = [list(p) for p in re.findall(r"(-?\w+)\s*:\s*'([^']*)'", values.group(2))]
+            pairs = [p for p in pairs if re.fullmatch(r'-?[\w.]+', p[0])]
+            if value not in [p[0] for p in pairs]: pairs.insert(0, [value, ''])
+            o.update(value=value, values=pairs)
+        else:
+            o['on'] = not off
+            for i, g in enumerate(groups):
+                if name in g: o['group'] = i
+        found[name] = o
+    return list(found.values())
+
+def set_options(text, request):
+    """The configuration with the options in `request` set. Raises ValueError with a message for the user."""
+    known = {o['name']: o for o in example_options(text)}
+    picked = {}
+    for part in filter(None, re.split(r'[,\s]+', request)):
+        name, _, value = part.partition('=')
+        o = known.get(name)
+        if not o:
+            raise ValueError(f"`{name}` isn't one of its options. " + (f"Its options: {', '.join(f'`{n}`' for n in known)}." if known else "It has none."))
+        if name in picked: raise ValueError(f"`{name}` is given twice.")
+        if 'on' in o:
+            if value not in ('', 'on', 'off'): raise ValueError(f"`{name}` can be `on` or `off`.")
+            picked[name] = value != 'off'
+        else:
+            if value not in [v for v, _ in o['values']]:
+                raise ValueError(f"`{name}` can be {', '.join(f'`{v}`' for v, _ in o['values'])}.")
+            picked[name] = value
+    # Enabling one of a group disables the others
+    for name in [n for n, v in picked.items() if v is True and 'group' in known[n]]:
+        for other, o in known.items():
+            if other == name or o.get('group') != known[name]['group']: continue
+            if picked.get(other): raise ValueError(f"`{name}` and `{other}` can't both be on.")
+            picked[other] = False
+    for g in {known[n]['group'] for n in picked if 'group' in known[n]}:
+        names = [n for n, o in known.items() if o.get('group') == g]
+        if any(known[n]['on'] for n in names) and not any(picked.get(n, known[n]['on']) for n in names):
+            raise ValueError(f"One of {', '.join(f'`{n}`' for n in names)} has to be on.")
+    for name, value in picked.items():
+        text = set_option(text, name, {True: '', False: None}.get(value, value))
+    return text
+
+def _settings(text, names):
+    """What each option is set to: None when it's disabled, '' when it has no value."""
+    out = {}
+    for n in names:
+        m = _option_line(text, n)
+        out[n] = None if not m or m.group(2) else m.group(4).strip()
+    return out
+
+def customize(text, board, request):
+    """
+    The configuration with the options and the board asked for, and the change in Markdown:
+    "`OPTION_A` enabled, `OPTION_B` set to 2". The change is empty if the files are like that already.
+    """
+    changed = set_options(text, request)
+    if board:
+        new, _ = with_board(changed, board)
+        if new is None:
+            names = ', '.join(f"`{c['board']}`" for c in board_choices(text) if c['board'])
+            raise ValueError(f"It has no board `{board}`. " + (f"Its boards: {names}." if names else "It has no MOTHERBOARD."))
+        changed = new
+    names = list(dict.fromkeys([o['name'] for o in example_options(text)] + [c['option'] for c in board_choices(text) if c['option']]))
+    was, now = _settings(text, names), _settings(changed, names)
+    return changed, ', '.join(change_text({'option': n, 'value': now[n]}) for n in names if was[n] != now[n])
+
 def board_of(config_dir: Path):
     return active_board((config_dir / 'Configuration.h').read_text(errors='replace'))
 
@@ -202,12 +320,16 @@ def index_item(rel, config_dir: Path, pins_lines):
     """
     One example for the picker: its path, board and envs. An example that can be
     built for several boards also has 'boards', each with its envs and its change.
+    One with options of its own also has 'options', without those that select a board.
     """
-    choices = board_choices((config_dir / 'Configuration.h').read_text(errors='replace'))
+    text = (config_dir / 'Configuration.h').read_text(errors='replace')
+    choices = board_choices(text)
     boards = [{'board': c['board'], 'envs': envs_for(None, c['board'], pins_lines) if c['board'] else [],
                'change': change_text(c).replace('`', '')} for c in choices]
     item = {'path': rel, 'board': boards[0]['board'], 'envs': boards[0]['envs']}
     if len(boards) > 1: item['boards'] = boards
+    options = [o for o in example_options(text) if all(o['name'] != c['option'] for c in choices)]
+    if options: item['options'] = options
     return item
 
 def build_index(marlin_root: Path, configs_root: Path):
@@ -235,15 +357,15 @@ def main(argv):
     elif len(argv) == 2 and argv[0] == 'boards':
         for c in board_choices((Path(argv[1]) / 'Configuration.h').read_text(errors='replace')):
             print(c['board'], change_text(c))
-    elif len(argv) == 3 and argv[0] == 'set-board':
+    elif len(argv) == 2 and argv[0] == 'options':
+        print(json.dumps(example_options((Path(argv[1]) / 'Configuration.h').read_text(errors='replace')), indent=1))
+    elif len(argv) == 4 and argv[0] == 'customize':
         cfg = Path(argv[1]) / 'Configuration.h'
         text = cfg.read_text(errors='replace')
-        changed, choice = with_board(text, argv[2])
-        if not choice:
-            names = ', '.join(f"`{c['board']}`" for c in board_choices(text) if c['board'])
-            sys.exit(f"Its boards: {names}." if names else "It has no MOTHERBOARD.")
+        try: changed, change = customize(text, argv[2], argv[3])
+        except ValueError as e: sys.exit(str(e))
         if changed != text: cfg.write_text(changed)
-        print(change_text(choice))
+        print(change)
     else:
         sys.exit(__doc__)
 

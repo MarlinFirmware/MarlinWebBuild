@@ -49,6 +49,7 @@ jobs:
       envs: ${{ steps.check.outputs.envs }}
       board: ${{ steps.check.outputs.board }}
       option: ${{ steps.check.outputs.option }}
+      set_options: ${{ steps.parse.outputs.options }}
       folder: ${{ steps.check.outputs.folder }}
       readme: ${{ steps.check.outputs.readme }}
       base: ${{ steps.check.outputs.base }}
@@ -97,6 +98,7 @@ jobs:
           UPLOAD: ${{ steps.parse.outputs.upload }}
           REQ_ENV: ${{ steps.parse.outputs.env }}
           REQ_BOARD: ${{ steps.parse.outputs.board }}
+          REQ_OPTIONS: ${{ steps.parse.outputs.options }}
           OWNER: ${{ github.repository_owner }}
         run: |
           reject() {
@@ -173,11 +175,11 @@ jobs:
 
             ENVS=$(python3 tools/marlin_index.py envs _marlin _cfg "$CONFIG" 2>&1) \
               || reject "Sorry, \`$CONFIG\` isn't a configuration I can build for Marlin \`$VERSION\`: $ENVS"
-            # An example that covers several boards: set its option for the board asked for.
-            # OPTION is that change ("`IS_BOARD_1_3` enabled"), empty when the files already select the board.
-            if [[ -n $REQ_BOARD ]]; then
-              OPTION=$(python3 tools/marlin_index.py set-board "_cfg/config/examples/$CONFIG" "$REQ_BOARD" 2> err.txt) \
-                || reject "Sorry, \`$CONFIG\` can't be built for the board \`$REQ_BOARD\`. $(tail -n1 err.txt)"
+            # Set the options asked for, and the option that selects the board asked for.
+            # OPTION is the change ("`OPTION_USE_BLTOUCH` enabled"), empty when the files are like that already.
+            if [[ -n $REQ_BOARD$REQ_OPTIONS ]]; then
+              OPTION=$(python3 tools/marlin_index.py customize "_cfg/config/examples/$CONFIG" "$REQ_BOARD" "$REQ_OPTIONS" 2> err.txt) \
+                || reject "Sorry, I can't build \`$CONFIG\` as requested. $(tail -n1 err.txt)"
               ENVS=$(python3 tools/marlin_index.py envs _marlin _cfg "$CONFIG")
             fi
             BOARD=$(python3 tools/marlin_index.py board "_cfg/config/examples/$CONFIG")
@@ -374,6 +376,7 @@ jobs:
       FOLDER: ${{ needs.prepare.outputs.folder }}
       BOARD: ${{ needs.prepare.outputs.board }}
       OPTION: ${{ needs.prepare.outputs.option }}
+      REQ_OPTIONS: ${{ needs.prepare.outputs.set_options }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -391,7 +394,7 @@ jobs:
           sparse-checkout: config/examples/${{ needs.prepare.outputs.config }}
           persist-credentials: false
 
-      # tools/marlin_index.py, to set the example's option for the board asked for
+      # tools/marlin_index.py, to set the example's options
       - uses: actions/checkout@v7
         if: needs.prepare.outputs.option != ''
         with:
@@ -437,8 +440,8 @@ jobs:
             if [[ -f $SRC/report.txt ]]; then mv "$SRC/report.txt" out/MIGRATION_REPORT.txt; fi
           else
             SRC="cfg/config/examples/$CONFIG"
-            # The example's option for the board asked for, as the prepare job set it
-            if [[ -n $OPTION ]]; then python3 webbuild/tools/marlin_index.py set-board "$SRC" "$BOARD"; fi
+            # The example's options and board, as the prepare job set them
+            if [[ -n $OPTION ]]; then python3 webbuild/tools/marlin_index.py customize "$SRC" "$BOARD" "$REQ_OPTIONS"; fi
           fi
           for f in Configuration.h Configuration_adv.h _Bootscreen.h _Statusscreen.h; do
             if [[ -f "$SRC/$f" ]]; then
